@@ -432,6 +432,11 @@ the completed Wide-P104 full state with its unchanged archived trainer and corre
 policy sampling. It exports P110 through P176 every six hours, then evaluates P176
 against P104, all adjacent checkpoints, and all thirteen policies against Fell Omen 2.
 
+The [Sequential P56 comparison](docs/SEQUENTIAL_P56_COMPARISON.md) evaluates
+Sequential against corrected Small, Wide, Deep and Hybrid P56 on fresh seat-swapped
+deals. Four primary tests use 98.75% confidence intervals. The evaluation-only
+Batch job downloads five playable policies and provenance without replay or fitting.
+
 The [Sequential P32 comparison](docs/SEQUENTIAL_P32_COMPARISON.md) evaluates that
 saved P32 against corrected Small, Wide, Deep and Hybrid P32 in one Batch job.
 Both smaller-policy refits receive equal weight. Fresh duplicate deals support
