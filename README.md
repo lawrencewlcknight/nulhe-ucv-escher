@@ -432,6 +432,11 @@ the completed Wide-P104 full state with its unchanged archived trainer and corre
 policy sampling. It exports P110 through P176 every six hours, then evaluates P176
 against P104, all adjacent checkpoints, and all thirteen policies against Fell Omen 2.
 
+The [Wide P176 plus 72-hour continuation](docs/WIDE_P176_CONTINUATION.md) resumes
+the verified P176 full recovery, exports P182 through P248 every six hours, then
+compares P248 with P176, each adjacent pair, and all thirteen policies with Fell
+Omen 2 on fresh deals. It retains the archived trainer and corrected policy sampling.
+
 The [Sequential P56 comparison](docs/SEQUENTIAL_P56_COMPARISON.md) evaluates
 Sequential against corrected Small, Wide, Deep and Hybrid P56 on fresh seat-swapped
 deals. Four primary tests use 98.75% confidence intervals. The evaluation-only

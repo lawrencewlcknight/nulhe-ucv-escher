@@ -191,7 +191,7 @@ def test_continuation_evaluation_has_fresh_variant_seeds(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize('variant,baseline_hours,stage_count', [
-    ('wide',32,4), ('deep',32,4), ('wide',56,8), ('deep',56,8), ('hybrid',32,8), ('wide',104,12)])
+    ('wide',32,4), ('deep',32,4), ('wide',56,8), ('deep',56,8), ('hybrid',32,8), ('wide',104,12), ('wide',176,12)])
 def test_real_full_network_continuation_preserves_source(tmp_path, variant, monkeypatch, baseline_hours, stage_count):
     from hulhe_escher.continuation import checkpoint_labels
     labels = checkpoint_labels(baseline_hours, stage_count)
@@ -222,18 +222,21 @@ def test_real_full_network_continuation_preserves_source(tmp_path, variant, monk
         assert json.loads((root/f'reload-{label}.json').read_text())['status'] == 'VERIFIED'
         uploaded.append(label)
     monkeypatch.setattr('hulhe_escher.continuation.upload_checkpoint', upload)
+    # Leave enough room for a full iteration on slower local machines. Production
+    # uses six-hour intervals and correctly rejects crossing multiple targets.
+    stage_seconds = 10 if stage_count == 12 else 3
     report = run_continuation(baseline, archived, output, baseline_hours=baseline_hours, stage_count=stage_count,
-        stage_seconds=3, wall_seconds=240, allow_smoke=True,
+        stage_seconds=stage_seconds, wall_seconds=420 if stage_count == 12 else 240, allow_smoke=True,
         require_objective_mass=True, verify_each_stage=True, upload_uri='gs://test/offline')
     assert report['status'] == 'TRAINING_COMPLETE' and report['final_recovery_verified']
     assert list(report['checkpoints']) == list(labels)
-    assert report['additional_active_seconds'] == stage_count*3
+    assert report['additional_active_seconds'] == stage_count*stage_seconds
     assert uploaded == list(report['checkpoints'])
     initial = report['checkpoints'][baseline_label]['active_seconds']
     for i, label in enumerate(labels[1:],1):
         record = report['checkpoints'][label]
-        assert record['target_active_seconds'] == initial+3*i
-        assert record['active_seconds'] >= initial+3*i
+        assert record['target_active_seconds'] == initial+stage_seconds*i
+        assert record['active_seconds'] >= initial+stage_seconds*i
         assert record['metrics']['policy_validation']['policy_sampling_seed'] == [123,record['outer_iteration']]
         assert json.loads((output/f'reload-{label}.json').read_text())['status'] == 'VERIFIED'
     assert (output/f'{baseline_label}.pkl').read_bytes() == (baseline/f'{baseline_label}.pkl').read_bytes()

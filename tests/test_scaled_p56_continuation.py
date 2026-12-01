@@ -183,7 +183,7 @@ def test_completed_stage_retry_retains_48_hour_contract(tmp_path, monkeypatch):
         continuation.resume_record(root,contract,records['P56'],'P80',last['sha256'],21600.,LABELS)
 
 
-@pytest.mark.parametrize('baseline_hours,stage_count', [(56,8),(104,12)])
+@pytest.mark.parametrize('baseline_hours,stage_count', [(56,8),(104,12),(176,12)])
 def test_real_nine_policy_offline_evaluation(frozen_source, tmp_path, baseline_hours, stage_count):
     labels=continuation.checkpoint_labels(baseline_hours,stage_count)
     import shutil

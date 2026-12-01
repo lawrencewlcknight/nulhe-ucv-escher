@@ -15,15 +15,17 @@ SOURCES = REPO/'hulhe_escher/data/scaled_p56_continuation_sources.json'
 
 
 def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hours=48):
-    if baseline_hours not in (56, 104):
-        raise ValueError('This launcher supports P56 or pinned Wide P104 continuations')
+    if baseline_hours not in (56, 104, 176):
+        raise ValueError('This launcher supports P56 or pinned Wide P104/P176 continuations')
     if type(additional_hours) is not int or additional_hours not in (48, 72):
         raise ValueError('Continuation duration must be 48 or 72 hours')
-    if additional_hours == 72 and (variant, baseline_hours) != ('wide', 104):
-        raise ValueError('72-hour continuation requires pinned Wide P104')
+    if additional_hours == 72 and (variant != 'wide' or baseline_hours not in (104, 176)):
+        raise ValueError('72-hour continuation requires pinned Wide P104/P176')
+    if baseline_hours == 176 and additional_hours != 72:
+        raise ValueError('Pinned Wide P176 requires a 72-hour continuation')
     stage_count = additional_hours // 6
     training_hours, evaluation_hours, job_hours = (90, 18, 110) if additional_hours == 72 else (60, 12, 74)
-    path = SOURCES if baseline_hours == 56 else SOURCES.with_name('scaled_p104_continuation_sources.json')
+    path = SOURCES.with_name(f'scaled_p{baseline_hours}_continuation_sources.json')
     sources = json.loads(path.read_text())
     if variant not in sources:
         raise ValueError('No pinned continuation for this variant and baseline')
@@ -32,8 +34,10 @@ def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hou
     spec = sources[variant]
     uri = 'gs://clever-overview-399515-fhp-escher-results/hulhe/'+run_name
     protected = [*sources.values(), *json.loads((REPO/'hulhe_escher/data/scaled_continuation_sources.json').read_text()).values()]
-    if baseline_hours == 104:
+    if baseline_hours >= 104:
         protected += list(json.loads(SOURCES.read_text()).values())
+    if baseline_hours >= 176:
+        protected += list(json.loads(SOURCES.with_name('scaled_p104_continuation_sources.json').read_text()).values())
     if any(uri == s['source_uri'] or uri.startswith(s['source_uri']+'/')
            or s['source_uri'].startswith(uri+'/') for s in protected):
         raise ValueError('Continuation needs an independent output prefix')
