@@ -1,0 +1,18 @@
+{
+  "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p104-plus24-batch-20261121-194316",
+  "policy_sha256": "78fa991f2daa20d9912e52ed9b34b25b1a761a7bdc90be894f1fb39118ce5fe9",
+  "source_archive_sha256": "0721c707d86f50fa21277632b42c49b66cd8352382abf66ba48f58263917ebc3",
+  "source_fingerprint": "3d66b26f5a914c192effdc0ee591b9c4314513f797422ea8c677efc3b53d6737",
+  "state_manifest_sha256": "b0b38b66437d66ac34176638115a2ee5de2fd7e6736da1f55d1c08bc112bd78a",
+  "training_manifest_sha256": "f4f30167f8bedf470270787085d9f9a95bcd68ec8af52d31a44f76ad9ca5b901",
+  "iteration": 4262,
+  "active_seconds": 461272.0572865565,
+  "evaluation_seed_offset": 9000000,
+  "protected_source_uris": [
+    "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-plus24-20261116-063535",
+    "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p32-plus24-batch-20261118-1105",
+    "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p56-plus24-batch-20261119-144002",
+    "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p80-plus24-batch-20261120-171431",
+    "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p104-plus24-batch-20261121-194316"
+  ]
+}

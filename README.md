@@ -432,6 +432,12 @@ the completed Wide-P104 full state with its unchanged archived trainer and corre
 policy sampling. It exports P110 through P176 every six hours, then evaluates P176
 against P104, all adjacent checkpoints, and all thirteen policies against Fell Omen 2.
 
+The [standard P128 plus 72-hour continuation](docs/P128_CONTINUATION.md) resumes
+the corrected smaller model's verified P128 full state. It exports P134 through
+P200 every six hours, then evaluates P200 against P128, every adjacent pair and
+all thirteen policies against Fell Omen 2. The primary retains the 1 bb/100 target
+and 400,000-pair minimum from the previous standard continuation.
+
 The [Wide P176 plus 72-hour continuation](docs/WIDE_P176_CONTINUATION.md) resumes
 the verified P176 full recovery, exports P182 through P248 every six hours, then
 compares P248 with P176, each adjacent pair, and all thirteen policies with Fell

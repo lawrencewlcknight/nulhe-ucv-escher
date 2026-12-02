@@ -72,7 +72,7 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
               resume_checkpoint=None, expected_resume_sha256=None,
               training_wall_seconds=108000, baseline_hours=8, corrected_sampler=False,
               require_corrected_sampler=False, primary_minimum=100000, primary_effect_bb100=2.,
-              scaled_variant=None, sequential_source=False, stage_count=4, evaluation_wall_seconds=43200):
+              scaled_variant=None, sequential_source=False, standard_source=False, stage_count=4, evaluation_wall_seconds=43200):
     validate_design(0, 8, 10000, primary_minimum, 1000000, evaluation_wall_seconds, primary_effect_bb100)
     baseline = checkpoint_labels(baseline_hours, stage_count)[0]
     archive = "source.tar.gz" if baseline_hours == 8 else "training_source.tar.gz"
@@ -86,6 +86,16 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
     if corrected_sampler and require_corrected_sampler:
         raise ValueError('Select migration or verification of an already corrected trainer')
     pinned = None
+    if standard_source:
+        from .standard_continuation import source_spec
+        pinned = source_spec()
+        if (scaled_variant is not None or sequential_source or baseline_hours != 128
+                or stage_count != 12 or corrected_sampler or not require_corrected_sampler
+                or source_uri != pinned['source_uri'] or expected_p8_sha256 != pinned['policy_sha256']):
+            raise ValueError('Standard P128 continuation requires its pinned corrected source and twelve stages')
+        if any(output_uri == uri or output_uri.startswith(uri+'/') or uri.startswith(output_uri+'/')
+               for uri in pinned['protected_source_uris']):
+            raise ValueError('Standard continuation must preserve its source experiments')
     if scaled_variant is not None:
         from .scaled_continuation import source_spec
         pinned = source_spec(scaled_variant) if baseline_hours == 32 else source_spec(scaled_variant, baseline_hours)
@@ -135,7 +145,10 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
         for name in ('sampler-migration.json', 'original-P32-verified.json', 'original-P32-verify.log'):
             storage('cp','--if-generation-match=0',root/name,output_uri+'/'+name)
     if require_corrected_sampler:
-        if sequential_source:
+        if standard_source:
+            from .standard_continuation import verify_standard_source
+            receipt = verify_standard_source(source, trainer)
+        elif sequential_source:
             from .sequential_continuation import verify_sequential_source
             receipt = verify_sequential_source(source, trainer, baseline_hours)
         elif pinned:
@@ -182,7 +195,7 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
             require_protected_sequential=sequential_source, stage_count=stage_count)
         write_json(output/'provenance.json',dict(source_uri=source_uri,output_uri=output_uri,
             baseline=baseline,expected_baseline_sha256=expected_p8_sha256,original_source_sha256=original_archive_sha256,
-            scaled_variant=scaled_variant, sequential_source=sequential_source,
+            scaled_variant=scaled_variant, sequential_source=sequential_source, standard_source=standard_source,
             stage_count=stage_count, additional_active_hours=6*stage_count,
             policy_group_sampling='objective_mass' if corrected_sampler or require_corrected_sampler else 'archived_trainer',
             training_source_fingerprint=report['training_source_fingerprint'],
@@ -227,6 +240,8 @@ def main():
                    help='Verify the already corrected archived trainer; do not migrate it again')
     p.add_argument('--sequential-source', action='store_true',
                    help='Continue the pinned protected sequential P8 or P32 with its unchanged archived trainer')
+    p.add_argument('--standard-source', action='store_true',
+                   help='Continue the pinned standard P128 with its unchanged corrected archived trainer')
     p.add_argument('--scaled-variant', choices=('wide', 'deep', 'hybrid'),
                    help='Continue a pinned scaled P32, P56 or Wide P104/P176 with its original archived trainer')
     run_cloud(**vars(p.parse_args()))
