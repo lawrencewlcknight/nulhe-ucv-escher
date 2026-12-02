@@ -1,0 +1,10 @@
+{
+  "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-sequential-p32-plus24-20261127-144740",
+  "policy_sha256": "655da5c8bb131a5835c899cc376be4355dabf9fa635c59d665a0317f30d9bf64",
+  "source_archive_sha256": "c2fdeb8e9c8dce49b00325870fbc633454034063c1d2c07e9e0be00537ccd206",
+  "source_fingerprint": "d8a30ec9ef60ed45d211fb844a1e19d78fb72278d7bd571a8599b098b3e02930",
+  "state_manifest_sha256": "76ee18c0e70fcc2391f727d2e768c70664888d6b9f396c1eb9de9f58b2c48b9e",
+  "iteration": 1126,
+  "active_seconds": 202009.55700454034,
+  "evaluation_seed_offset": 12000000
+}

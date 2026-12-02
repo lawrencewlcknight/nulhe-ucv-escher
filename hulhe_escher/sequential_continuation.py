@@ -11,9 +11,9 @@ SOURCE = Path(__file__).with_name('data')/'sequential_continuation_source.json'
 
 
 def source_spec(baseline_hours=8):
-    if baseline_hours not in (8, 32):
-        raise ValueError('Sequential continuation supports pinned P8 or P32 sources')
-    path = SOURCE if baseline_hours == 8 else SOURCE.with_name('sequential_p32_continuation_source.json')
+    if baseline_hours not in (8, 32, 56):
+        raise ValueError('Sequential continuation supports pinned P8, P32 or P56 sources')
+    path = SOURCE if baseline_hours == 8 else SOURCE.with_name(f'sequential_p{baseline_hours}_continuation_source.json')
     return json.loads(path.read_text())
 
 

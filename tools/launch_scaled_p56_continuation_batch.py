@@ -15,14 +15,14 @@ SOURCES = REPO/'hulhe_escher/data/scaled_p56_continuation_sources.json'
 
 
 def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hours=48):
-    if baseline_hours not in (56, 104, 176):
-        raise ValueError('This launcher supports P56 or pinned Wide P104/P176 continuations')
+    if baseline_hours not in (56, 80, 104, 176):
+        raise ValueError('This launcher supports pinned P56, P80, P104 or P176 continuations')
     if type(additional_hours) is not int or additional_hours not in (48, 72):
         raise ValueError('Continuation duration must be 48 or 72 hours')
-    if additional_hours == 72 and (variant != 'wide' or baseline_hours not in (104, 176)):
-        raise ValueError('72-hour continuation requires pinned Wide P104/P176')
-    if baseline_hours == 176 and additional_hours != 72:
-        raise ValueError('Pinned Wide P176 requires a 72-hour continuation')
+    if additional_hours == 72 and (variant, baseline_hours) not in (('wide',104),('wide',176),('deep',104),('hybrid',80)):
+        raise ValueError('72-hour continuation requires pinned Wide P104/P176, Deep P104 or Hybrid P80')
+    if additional_hours == 48 and (variant, baseline_hours) not in (('wide',56),('deep',56),('wide',104)):
+        raise ValueError('48-hour continuation requires pinned Wide/Deep P56 or Wide P104')
     stage_count = additional_hours // 6
     training_hours, evaluation_hours, job_hours = (90, 18, 110) if additional_hours == 72 else (60, 12, 74)
     path = SOURCES.with_name(f'scaled_p{baseline_hours}_continuation_sources.json')
@@ -33,11 +33,11 @@ def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hou
         raise ValueError('Invalid Batch job name')
     spec = sources[variant]
     uri = 'gs://clever-overview-399515-fhp-escher-results/hulhe/'+run_name
-    protected = [*sources.values(), *json.loads((REPO/'hulhe_escher/data/scaled_continuation_sources.json').read_text()).values()]
-    if baseline_hours >= 104:
-        protected += list(json.loads(SOURCES.read_text()).values())
-    if baseline_hours >= 176:
-        protected += list(json.loads(SOURCES.with_name('scaled_p104_continuation_sources.json').read_text()).values())
+    protected = []
+    for name in ('scaled_continuation_sources.json', 'scaled_p56_continuation_sources.json',
+                 'scaled_p80_continuation_sources.json', 'scaled_p104_continuation_sources.json',
+                 'scaled_p176_continuation_sources.json', 'hybrid_continuation_sources.json'):
+        protected += list(json.loads(SOURCES.with_name(name).read_text()).values())
     if any(uri == s['source_uri'] or uri.startswith(s['source_uri']+'/')
            or s['source_uri'].startswith(uri+'/') for s in protected):
         raise ValueError('Continuation needs an independent output prefix')
@@ -60,7 +60,7 @@ def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hou
         machine='c4-standard-16', collection_workers=8, training_threads=8,
         labels=[f'P{baseline_hours+6*i}' for i in range(stage_count+1)], additional_active_hours=additional_hours, stage_hours=6, stage_count=stage_count,
         initialization=f'Resume full P{baseline_hours} state with its unmodified archived trainer; preserve models, replay, optimizers and RNGs.',
-        per_network_parameters=777731 if variant == 'wide' else 749827,
+        per_network_parameters={'wide':777731, 'deep':749827, 'hybrid':1245699}[variant],
         policy_replay_capacity=12000000, policy_group_sampling='objective_mass',
         source_modified=False, config_changed=False, verify_each_stage=True,
         training_wall_hours=training_hours, evaluation_wall_hours=evaluation_hours, max_job_hours=job_hours, automatic_retries=0,

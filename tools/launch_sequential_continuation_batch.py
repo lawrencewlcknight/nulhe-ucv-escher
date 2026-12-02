@@ -15,12 +15,16 @@ SOURCE = REPO/'hulhe_escher/data/sequential_continuation_source.json'
 
 
 def build_bundle(output, *, run_name, baseline_hours=8):
-    if baseline_hours not in (8, 32):
-        raise ValueError('Sequential continuation supports pinned P8 or P32 sources')
+    if baseline_hours not in (8, 32, 56):
+        raise ValueError('Sequential continuation supports pinned P8, P32 or P56 sources')
     sources = {8: json.loads(SOURCE.read_text()),
-        32: json.loads(SOURCE.with_name('sequential_p32_continuation_source.json').read_text())}
+        32: json.loads(SOURCE.with_name('sequential_p32_continuation_source.json').read_text()),
+        56: json.loads(SOURCE.with_name('sequential_p56_continuation_source.json').read_text())}
     spec = sources[baseline_hours]
-    labels = [f'P{baseline_hours+6*i}' for i in range(5)]
+    stage_count = 12 if baseline_hours == 56 else 4
+    additional_hours = 6*stage_count
+    training_hours, evaluation_hours, job_hours = (90,18,110) if stage_count == 12 else (30,12,44)
+    labels = [f'P{baseline_hours+6*i}' for i in range(stage_count+1)]
     if not re.fullmatch(r'[a-z][a-z0-9-]{1,61}[a-z0-9]', run_name):
         raise ValueError('Invalid Batch job name')
     uri = 'gs://clever-overview-399515-fhp-escher-results/hulhe/'+run_name
@@ -34,22 +38,24 @@ def build_bundle(output, *, run_name, baseline_hours=8):
     command = ['python', '-m', 'hulhe_escher.continuation_cloud',
         '--workspace', '/workspace/continuation', '--source-uri', spec['source_uri'],
         '--output-uri', uri, '--expected-baseline-sha256', spec['policy_sha256'],
-        '--baseline-hours', str(baseline_hours), '--require-corrected-sampler', '--sequential-source']
+        '--baseline-hours', str(baseline_hours), '--require-corrected-sampler', '--sequential-source',
+        '--stage-count', str(stage_count), '--training-wall-seconds', str(training_hours*3600),
+        '--evaluation-wall-seconds', str(evaluation_hours*3600)]
     script = bootstrap(command, uri, digest)
     job = job_spec(script, 'fhp-escher-runner@clever-overview-399515.iam.gserviceaccount.com',
-        boot_disk_gb=200, max_run_seconds=44*3600,
-        labels=dict(experiment=f'hulhe-sequential-p{baseline_hours}-plus24', sampler='objective-mass'))
+        boot_disk_gb=200, max_run_seconds=job_hours*3600,
+        labels=dict(experiment=f'hulhe-sequential-p{baseline_hours}-plus{additional_hours}', sampler='objective-mass'))
     plan = dict(job_name=run_name, project='clever-overview-399515', region='europe-west1', uri=uri,
         source_sha256=digest, baseline=spec, machine='c4-standard-16',
         collection_workers=8, training_threads=8, evaluation_workers=8,
-        labels=labels, additional_active_hours=24, stage_hours=6,
+        labels=labels, additional_active_hours=additional_hours, stage_hours=6, stage_count=stage_count,
         initialization=f'Resume full {labels[0]} with its unmodified archived trainer; preserve models, replay, optimizers and RNGs.',
         per_network_parameters=1496067, protection_coefficient=.3,
         policy_replay_capacity=4000000, policy_group_sampling='objective_mass',
         source_modified=False, config_changed=False, verify_each_stage=True,
-        training_wall_hours=30, evaluation_wall_hours=12, max_job_hours=44, automatic_retries=0,
+        training_wall_hours=training_hours, evaluation_wall_hours=evaluation_hours, max_job_hours=job_hours, automatic_retries=0,
         primary=f'Sequential-{labels[-1]} versus its own {labels[0]}; alpha .05',
-        secondary=f'Four adjacent policy comparisons and four paired FO2 improvements from {labels[0]}; alpha .05/8, gated by primary success.',
+        secondary=f'{stage_count} adjacent policy comparisons and {stage_count} paired FO2 improvements from {labels[0]}; alpha .05/{2*stage_count}, gated by primary success.',
         pilot_pairs=10000, minimum_pairs=100000, maximum_pairs=1000000,
         effect_bb100=2., target_power=.8, evaluation_seed_offset=spec['evaluation_seed_offset'],
         absolute_fo2_scores='Descriptive for '+ '/'.join(labels),
@@ -63,7 +69,7 @@ def build_bundle(output, *, run_name, baseline_hours=8):
 
 
 def main(baseline_hours=8):
-    p = argparse.ArgumentParser(description=f'Prepare the pinned sequential P{baseline_hours}+24 Batch continuation.')
+    p = argparse.ArgumentParser(description=f'Prepare the pinned sequential P{baseline_hours} Batch continuation.')
     p.add_argument('--run-name')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--execute', action='store_true')

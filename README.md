@@ -432,6 +432,12 @@ the completed Wide-P104 full state with its unchanged archived trainer and corre
 policy sampling. It exports P110 through P176 every six hours, then evaluates P176
 against P104, all adjacent checkpoints, and all thirteen policies against Fell Omen 2.
 
+The [Deep, Hybrid and Sequential 72-hour continuations](docs/ARCHITECTURE_PLUS72_CONTINUATIONS.md)
+resume Deep P104 to P176, Hybrid P80 to P152 and Sequential P56 to P128 in three
+independent Batch jobs. Each preserves its trainer and configuration, exports
+six-hour checkpoints, then evaluates against its baseline, adjacent policies and
+Fell Omen 2 on fresh deals.
+
 The [standard P128 plus 72-hour continuation](docs/P128_CONTINUATION.md) resumes
 the corrected smaller model's verified P128 full state. It exports P134 through
 P200 every six hours, then evaluates P200 against P128, every adjacent pair and

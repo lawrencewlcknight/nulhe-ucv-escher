@@ -191,7 +191,8 @@ def test_continuation_evaluation_has_fresh_variant_seeds(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize('variant,baseline_hours,stage_count', [
-    ('wide',32,4), ('deep',32,4), ('wide',56,8), ('deep',56,8), ('hybrid',32,8), ('wide',104,12), ('wide',176,12)])
+    ('wide',32,4), ('deep',32,4), ('wide',56,8), ('deep',56,8), ('hybrid',32,8), ('wide',104,12), ('wide',176,12),
+    ('deep',104,12), ('hybrid',80,12)])
 def test_real_full_network_continuation_preserves_source(tmp_path, variant, monkeypatch, baseline_hours, stage_count):
     from hulhe_escher.continuation import checkpoint_labels
     labels = checkpoint_labels(baseline_hours, stage_count)
@@ -243,3 +244,18 @@ def test_real_full_network_continuation_preserves_source(tmp_path, variant, monk
     assert json.loads((output/'training/manifest.json').read_text())['config'] == config
     assert all(sha256_file(p) == value for p,value in hashes.items())
     assert sha256_file(output/f'{final_label}.pkl') != sha256_file(output/f'{baseline_label}.pkl')
+    if (variant, baseline_hours) in (('deep',104),('hybrid',80)):
+        from hulhe_escher.continuation_evaluate import run_suite
+        # This synthetic run used production-shaped networks but reduced budgets;
+        # label its evaluation fixture explicitly so it cannot claim real evidence.
+        report['smoke'] = True
+        (output/'continuation.json').write_text(json.dumps(report))
+        for label in labels:
+            marker = json.loads((output/f'{label}.json').read_text())
+            marker['smoke'] = True
+            (output/f'{label}.json').write_text(json.dumps(marker))
+        evaluation = run_suite(output, tmp_path/'evaluation', workers=1,
+            max_seconds=1200, smoke=True, opponent='check_call')
+        assert evaluation['status'] == 'COMPLETE'
+        assert evaluation['primary'] == f'{final_label}-vs-{baseline_label}'
+        assert len(evaluation['head_to_head']) == 13 and len(evaluation['fo2']['estimates']) == 13

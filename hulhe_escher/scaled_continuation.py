@@ -11,8 +11,8 @@ SOURCES = Path(__file__).with_name('data')/'scaled_continuation_sources.json'
 
 
 def source_spec(variant, baseline_hours=32):
-    if baseline_hours not in (32, 56, 104, 176):
-        raise ValueError('Scaled source must be P32, P56 or pinned Wide P104/P176')
+    if baseline_hours not in (32, 56, 80, 104, 176):
+        raise ValueError('Scaled source must be a pinned P32, P56, P80, P104 or P176')
     path = SOURCES if baseline_hours == 32 else SOURCES.with_name(f'scaled_p{baseline_hours}_continuation_sources.json')
     if variant == 'hybrid' and baseline_hours == 32:
         path = SOURCES.with_name('hybrid_continuation_sources.json')

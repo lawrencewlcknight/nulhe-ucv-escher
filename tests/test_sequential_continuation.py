@@ -155,9 +155,11 @@ def test_manifest_pin_before_replay_download(pinned,tmp_path,monkeypatch):
             expected_state_manifest_sha256='wrong')
 
 
-@pytest.mark.parametrize('baseline_hours', [8, 32])
+@pytest.mark.parametrize('baseline_hours', [8, 32, 56])
 def test_real_archived_sequential_continuation(tmp_path,monkeypatch,baseline_hours):
-    labels = [f'P{baseline_hours+6*i}' for i in range(5)]
+    stage_count = 12 if baseline_hours == 56 else 4
+    stage_seconds = 10 if stage_count == 12 else 3
+    labels = [f'P{baseline_hours+6*i}' for i in range(stage_count+1)]
     archived=tmp_path/'archived'
     # Optional downloaded original archive exercises the precise production code.
     old=os.environ.get('HULHE_SEQUENTIAL_ARCHIVE')
@@ -180,21 +182,35 @@ def test_real_archived_sequential_continuation(tmp_path,monkeypatch,baseline_hou
         assert json.loads((root/f'reload-{label}.json').read_text())['status']=='VERIFIED'
         uploaded.append(label)
     monkeypatch.setattr('hulhe_escher.continuation.upload_checkpoint',upload)
-    report=run_continuation(baseline,archived,output,stage_seconds=3,wall_seconds=240,
-        baseline_hours=baseline_hours,
+    report=run_continuation(baseline,archived,output,stage_seconds=stage_seconds,
+        wall_seconds=420 if stage_count == 12 else 240,
+        baseline_hours=baseline_hours,stage_count=stage_count,
         allow_smoke=True,require_objective_mass=True,verify_each_stage=True,
         require_protected_sequential=True,upload_uri='gs://test/offline')
     assert report['status']=='TRAINING_COMPLETE' and report['final_recovery_verified']
     assert uploaded==labels
     for i,label in enumerate(uploaded[1:],1):
         record=report['checkpoints'][label]
-        assert record['target_active_seconds']==report['checkpoints'][labels[0]]['active_seconds']+3*i
+        assert record['target_active_seconds']==report['checkpoints'][labels[0]]['active_seconds']+stage_seconds*i
         assert record['active_seconds']>=record['target_active_seconds']
         assert record['metrics']['policy_validation']['protected_training']['coefficient']==.3
         assert record['metrics']['policy_validation']['policy_sampling_seed']==[123,record['outer_iteration']]
     assert all(sha256_file(p)==value for p,value in hashes.items())
     assert sha256_file(output/f'{labels[-1]}.pkl')!=sha256_file(output/f'{labels[0]}.pkl')
     assert len(list((output/'training').glob('state_*')))==1
+    if baseline_hours == 56:
+        from hulhe_escher.continuation_evaluate import run_suite
+        # Synthetic production-shaped networks with reduced fitting/replay budgets.
+        report['smoke'] = True
+        (output/'continuation.json').write_text(json.dumps(report))
+        for label in labels:
+            marker = json.loads((output/f'{label}.json').read_text())
+            marker['smoke'] = True
+            (output/f'{label}.json').write_text(json.dumps(marker))
+        evaluation = run_suite(output, tmp_path/'evaluation', workers=1,
+            max_seconds=1200, smoke=True, opponent='check_call')
+        assert evaluation['status'] == 'COMPLETE' and evaluation['primary'] == 'P128-vs-P56'
+        assert len(evaluation['head_to_head']) == 13 and len(evaluation['fo2']['estimates']) == 13
 
 
 def test_evaluation_design_is_fresh_and_adjusted(tmp_path,monkeypatch):
