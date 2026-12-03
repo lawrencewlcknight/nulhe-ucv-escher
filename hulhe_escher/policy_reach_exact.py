@@ -40,7 +40,8 @@ def table_policy(state, snapshot, *, proposal=False, zero_reach=False):
     return result
 
 
-def enumerate_mass(game, arm, *, zero_reach, deadline):
+def enumerate_mass(game, arm, *, zero_reach, deadline, proposal_fn=None):
+    """Optional proposal hook lets isolated diagnostics check their own sampler."""
     out = defaultdict(lambda:np.zeros(4))  # unnormalised mass, action numerator
     histories = 0
     def visit(state, traverser, snapshot, probability, log_ratio):
@@ -57,7 +58,9 @@ def enumerate_mass(game, arm, *, zero_reach, deadline):
         policy = table_policy(state,snapshot,zero_reach=zero_reach)
         if actor == traverser:
             q = np.zeros(3); q[legal] = 1/len(legal)
-            if arm != 'fixed': q = table_policy(state,snapshot,proposal=True)
+            if arm != 'fixed':
+                q = (table_policy(state,snapshot,proposal=True) if proposal_fn is None
+                     else proposal_fn(state,snapshot))
         else:
             q = policy
             w = probability*(snapshot+1)**2

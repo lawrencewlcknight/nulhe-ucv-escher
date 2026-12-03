@@ -81,6 +81,11 @@ To test temporal bias from adaptive collection, see the
 adaptive rows with and without prefix correction against fixed collection,
 using five frozen historical strategies, exact checks and fresh paired games.
 
+To test whether residual means improve action sampling, see the
+[P128 residual second-moment audit](docs/RESIDUAL_MOMENT_EXPERIMENT.md). It compares
+variance-only and second-moment sampling on matched frozen positions, with exact
+correctness/reach checks and a Google Batch launcher. It trains no new policies.
+
 Full recovery checkpoints support continued training. Re-run the original
 training command with the same output directory and options, add `--resume`, and
 set `--iterations` to the desired **total** iteration count. For example, after
