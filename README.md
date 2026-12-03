@@ -507,6 +507,13 @@ fresh duplicate deals, and a predeclared equal-weight primary comparison.
 
 ## Fresh architecture comparisons
 
+The [wide data-budget experiments](docs/WIDE_DATA48_EXPERIMENTS.md) each train
+fresh wide networks for 48 active hours, exporting P6 through P48. Both collect
+20,000 trajectories per player per iteration; one retains 2,048-row minibatches
+and 750 regret updates, while the other uses 4,096 rows and 750 updates. Each
+independent Batch job evaluates adjacent checkpoints and all policies against
+Fell Omen 2, and retains its final full recovery for continuation.
+
 The [wide32 experiment](docs/WIDE32_SCALING.md) trains 512×3 regret/policy trunks.
 The [deep32 experiment](docs/DEEP32_SCALING.md) substitutes approximately
 parameter-matched 256×10 pre-activation residual trunks, preserving the rest of

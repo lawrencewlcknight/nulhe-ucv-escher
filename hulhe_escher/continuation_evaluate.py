@@ -47,7 +47,7 @@ def fo2_plan(pilot, *, minimum, maximum, affordable, effect_bb100=2., alpha=None
 
 def run_fo2(experiment, output, *, workers=8, pilot_pairs=10000, minimum=100000,
             maximum=1000000, max_seconds=34560, seed=29501, assets=DEFAULT_ASSETS,
-            opponent='fo2', primary_passed=False, labels=LABELS):
+            opponent='fo2', primary_passed=False, labels=LABELS, training_report='continuation.json'):
     validate_design(seed, workers, pilot_pairs, minimum, maximum, max_seconds, 2.)
     if opponent not in ('fo2', 'check_call', 'random'):
         raise ValueError('Invalid opponent')
@@ -68,7 +68,7 @@ def run_fo2(experiment, output, *, workers=8, pilot_pairs=10000, minimum=100000,
             report['smoke'] |= record.get('smoke', False)
         build = verify_build(assets) if opponent == 'fo2' else None
         write_json(output / 'manifest.json', dict(policies=report['checkpoints'], build=build,
-            source='continuation.json', pilot_seed=seed, confirmation_seed=seed+1,
+            source=training_report, pilot_seed=seed, confirmation_seed=seed+1,
             workers=workers, pilot_pairs=pilot_pairs, minimum=minimum, maximum=maximum,
             max_seconds=max_seconds, alpha=alpha, opponent_variant=report['opponent_variant'],
             action_streams={label:100*(i+1) for i,label in enumerate(labels)},
@@ -135,7 +135,9 @@ def render(root, report):
     labels = report.get('labels', LABELS)
     stages = len(labels)-1
     alpha = .05/(2*stages)
-    lines = [f'# Limit Holdem {6*stages}-hour continuation', '',
+    title = (f"Limit Holdem fresh {report['active_hours']}-hour experiment" if report.get('fresh_initialization')
+             else f'Limit Holdem {6*stages}-hour continuation')
+    lines = ['# '+title, '',
              f'Primary: {labels[-1]} vs {labels[0]}. Secondary: {stages} adjacent matches and {stages} FO2 changes vs {labels[0]}.',
              f'Secondary intervals are {100*(1-alpha):.4f}% (Bonferroni across {2*stages}); claims require the primary test to pass.',
              'One training seed. Absolute FO2 scores are descriptive; capped/incomplete evaluations are labelled.', '',
@@ -159,19 +161,34 @@ def render(root, report):
 
 def run_suite(experiment, output, *, workers=8, max_seconds=43200,
               assets=DEFAULT_ASSETS, smoke=False, opponent='fo2',
-              primary_minimum=100000, primary_effect_bb100=2., extra_seed_offset=0):
+              primary_minimum=100000, primary_effect_bb100=2., extra_seed_offset=0,
+              training_report='continuation.json', checkpoint_hours=None):
     validate_design(0, workers, 10000, primary_minimum, 1000000, max_seconds, primary_effect_bb100)
     root, output = Path(experiment), Path(output)
-    training = json.loads((root/'continuation.json').read_text())
+    if training_report not in ('continuation.json', 'scaling.json'):
+        raise ValueError('Unknown training report')
+    training = json.loads((root/training_report).read_text())
     if training['status'] != 'TRAINING_COMPLETE' or not training.get('final_recovery_verified'):
         raise ValueError('Evaluate only after all stages and the final reload check complete')
     if bool(training['smoke']) != bool(smoke):
         raise ValueError('Explicit smoke mode must match training')
     if not smoke and opponent != 'fo2':
         raise ValueError('Production evaluation requires Fell Omen 2')
-    baseline_hours = training.get('baseline_hours', 8)
-    stages = training.get('stage_count', 4)
-    labels = checkpoint_labels(baseline_hours, stages)
+    if checkpoint_hours is None:
+        if training_report != 'continuation.json':
+            raise ValueError('Fresh evaluation requires explicit checkpoint hours')
+        baseline_hours = training.get('baseline_hours', 8)
+        stages = training.get('stage_count', 4)
+        labels = checkpoint_labels(baseline_hours, stages)
+    else:
+        hours = tuple(checkpoint_hours)
+        if (training_report != 'scaling.json' or not training.get('fresh_initialization')
+                or len(hours) < 2 or any(type(h) is not int or h <= 0 for h in hours)
+                or any(b-a != 6 for a, b in zip(hours, hours[1:]))
+                or training.get('active_hours') != hours[-1]):
+            raise ValueError('Fresh evaluation requires its declared six-hour checkpoint grid')
+        labels = tuple(f'P{h}' for h in hours)
+        baseline_hours, stages = hours[0], len(hours)-1
     alpha = .05/(2*stages)
     if 'labels' in training and training['labels'] != list(labels):
         raise ValueError('Checkpoint labels differ from declared stage count')
@@ -185,6 +202,8 @@ def run_suite(experiment, output, *, workers=8, max_seconds=43200,
     output.mkdir(parents=True, exist_ok=False)
     report = dict(status='EVALUATING', smoke=smoke, primary=f'{labels[-1]}-vs-{labels[0]}', labels=list(labels), head_to_head={},
                   secondary_alpha=alpha, secondary_family_size=2*stages)
+    if checkpoint_hours is not None:
+        report.update(fresh_initialization=True, active_hours=training['active_hours'])
     write_json(output/'design.json', dict(labels=labels, primary=report['primary'],
         secondary_alpha=alpha, secondary_family_size=2*stages, primary_alpha=.05,
         primary_effect_bb100=primary_effect_bb100, secondary_effect_bb100=2.,
@@ -235,7 +254,7 @@ def run_suite(experiment, output, *, workers=8, max_seconds=43200,
     budget=deadline-time.monotonic()
     report['fo2']=run_fo2(root,output/'fo2',workers=workers,max_seconds=budget,
         assets=assets,opponent=opponent,primary_passed=primary_passed,
-        labels=labels,seed=29501+seed_offset,**limits) if budget>1 else dict(status='SKIPPED_TIME_LIMIT')
+        labels=labels,seed=29501+seed_offset,training_report=training_report,**limits) if budget>1 else dict(status='SKIPPED_TIME_LIMIT')
     report['status']='COMPLETE' if (all(x['status']=='COMPLETE' for x in report['head_to_head'].values())
                                     and report['fo2']['status']=='COMPLETE') else 'EVALUATION_INCOMPLETE'
     report['primary_passed']=primary_passed
@@ -256,6 +275,8 @@ def main():
     p.add_argument('--primary-minimum',type=int,default=100000)
     p.add_argument('--primary-effect-bb100',type=float,default=2.)
     p.add_argument('--extra-seed-offset',type=int,default=0)
+    p.add_argument('--training-report', choices=['continuation.json', 'scaling.json'], default='continuation.json')
+    p.add_argument('--checkpoint-hours', type=int, nargs='+')
     result=run_suite(**vars(p.parse_args()))
     if result['status'] != 'COMPLETE':
         raise SystemExit(1)

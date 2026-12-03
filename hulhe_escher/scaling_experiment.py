@@ -53,18 +53,23 @@ def memory_gate(root, config_path, *, workers, threads, small=False):
 
 
 def train_stages(root, config_path, *, workers=8, threads=8, seed=20261115,
-                 wall_seconds=144000, smoke=False, upload_uri=None, comparison_caveat=COMPARISON_CAVEAT):
+                 wall_seconds=144000, smoke=False, upload_uri=None, comparison_caveat=COMPARISON_CAVEAT,
+                 checkpoint_hours=CHECKPOINT_HOURS):
+    checkpoint_hours = tuple(checkpoint_hours)
+    if (not checkpoint_hours or any(type(h) is not int or h <= 0 for h in checkpoint_hours)
+            or tuple(sorted(set(checkpoint_hours))) != checkpoint_hours):
+        raise ValueError('Checkpoint hours must be increasing positive integers')
     training = root / 'training'
     source = Path(__file__).resolve().parents[1]
     deadline = time.monotonic() + wall_seconds
     report = dict(status='TRAINING', fresh_initialization=True, config=json.loads(config_path.read_text()),
                   source_fingerprint=source_fingerprint(), seed=seed, workers=workers, threads=threads,
-                  smoke=smoke, active_hours=32, labels=[f'P{h}' for h in CHECKPOINT_HOURS],
+                  smoke=smoke, active_hours=checkpoint_hours[-1], labels=[f'P{h}' for h in checkpoint_hours],
                   checkpoints={}, stages={}, comparison_caveat=comparison_caveat)
     write_json(root / 'scaling.json', report)
     previous = 0.
     try:
-        for hour in CHECKPOINT_HOURS:
+        for hour in checkpoint_hours:
             label = f'P{hour}'
             target = previous + .001 if smoke else hour * 3600.
             duration = target - previous
@@ -88,7 +93,8 @@ def train_stages(root, config_path, *, workers=8, threads=8, seed=20261115,
                 raise RuntimeError(f'{label} did not use the P104 objective-mass correction')
             if record['active_seconds'] < target:
                 raise RuntimeError('Iteration ceiling reached before the active-time target')
-            record.update(target_active_seconds=target, experimental_smoke=smoke)
+            record.update(target_active_seconds=target, experimental_smoke=smoke,
+                          smoke=bool(smoke or record.get('smoke')))
             write_json(root / f'{label}.json', record)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
