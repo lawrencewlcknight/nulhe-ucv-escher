@@ -92,6 +92,13 @@ five fixed/adaptive weighting controls on exact Leduc references and repeated
 tabular/neural learning, using the production traversal and regret target rule.
 It requires no Hold'em checkpoint or new Hold'em training.
 
+To test exact terminal payoffs, bounded river integration, all-action targets,
+hidden-hand averaging and regret-centred sampling together, see the
+[P128 target-precision experiment](docs/TARGET_PRECISION_EXPERIMENT.md). A frozen
+validation/assessment audit measures accuracy per CPU second; a separately
+submitted, gated follow-up trains matched candidates and tests them against
+each other and Fell Omen 2.
+
 Full recovery checkpoints support continued training. Re-run the original
 training command with the same output directory and options, add `--resume`, and
 set `--iterations` to the desired **total** iteration count. For example, after
