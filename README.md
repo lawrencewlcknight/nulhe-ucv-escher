@@ -86,6 +86,12 @@ To test whether residual means improve action sampling, see the
 variance-only and second-moment sampling on matched frozen positions, with exact
 correctness/reach checks and a Google Batch launcher. It trains no new policies.
 
+To audit repeated regret updates under changing sampling, see the
+[cumulative-regret reach experiment](docs/REGRET_REACH_EXPERIMENT.md). It compares
+five fixed/adaptive weighting controls on exact Leduc references and repeated
+tabular/neural learning, using the production traversal and regret target rule.
+It requires no Hold'em checkpoint or new Hold'em training.
+
 Full recovery checkpoints support continued training. Re-run the original
 training command with the same output directory and options, add `--resume`, and
 set `--iterations` to the desired **total** iteration count. For example, after
