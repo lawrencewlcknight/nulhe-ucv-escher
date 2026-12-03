@@ -507,6 +507,11 @@ fresh duplicate deals, and a predeclared equal-weight primary comparison.
 
 ## Fresh architecture comparisons
 
+The [P128 forgetting diagnostic](docs/FORGETTING_EXPERIMENT.md) tracks historical
+prediction and decision drift across matched regret fits, checks independent
+river values, and conditionally tests a small preservation reservoir. It never
+replays old instantaneous regrets as new increments or changes production defaults.
+
 The [wide data-budget experiments](docs/WIDE_DATA48_EXPERIMENTS.md) each train
 fresh wide networks for 48 active hours, exporting P6 through P48. Both collect
 20,000 trajectories per player per iteration; one retains 2,048-row minibatches
