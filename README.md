@@ -507,6 +507,11 @@ fresh duplicate deals, and a predeclared equal-weight primary comparison.
 
 ## Fresh architecture comparisons
 
+The [P128 river resolving experiment](docs/RIVER_RESOLVING_EXPERIMENT.md) tests a
+public imperfect-information river solver around the frozen average policy,
+checks opponent best-response bounds, and conditionally measures playing strength
+and inference cost against P128 and Fell Omen 2. It requires no retraining.
+
 The [P128 forgetting diagnostic](docs/FORGETTING_EXPERIMENT.md) tracks historical
 prediction and decision drift across matched regret fits, checks independent
 river values, and conditionally tests a small preservation reservoir. It never
