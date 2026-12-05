@@ -50,7 +50,7 @@ def pinned(tmp_path, monkeypatch):
         source_archive_sha256=sha256_file(source/'training_source.tar.gz'),
         state_manifest_sha256=sha256_file(state/'manifest.json'),
         training_manifest_sha256=sha256_file(source/'training/manifest.json'))
-    monkeypatch.setattr(standard,'source_spec',lambda:spec)
+    monkeypatch.setattr(standard,'source_spec',lambda baseline_hours=128:spec)
     monkeypatch.setattr(standard,'load_checkpoint_payload',lambda p:pickle.loads(p.read_bytes()))
     return source, trainer, spec
 

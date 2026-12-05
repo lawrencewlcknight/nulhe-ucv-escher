@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build/submit standard +24-hour continuations, or P128 +72 hours."""
+"""Build/submit standard +24-hour continuations, or P128/P200 +72 hours."""
 import argparse
 import hashlib
 import json
@@ -21,22 +21,27 @@ P104_SOURCE_URI = "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p8
 P104_SHA256 = "7266950fc5fd4adfa37319e41bc69264e938e98c46754874c99e23483e442ad2"
 P128_SPEC = json.loads((Path(__file__).resolve().parents[1] /
     'hulhe_escher/data/standard_p128_continuation_source.json').read_text())
+P200_SPEC = json.loads((Path(__file__).resolve().parents[1] /
+    'hulhe_escher/data/standard_p200_continuation_source.json').read_text())
+STANDARD_SPECS = {128: P128_SPEC, 200: P200_SPEC}
 AUDITED_BASELINES = {
     32: (SOURCE_URI, BASELINE_SHA256),
     56: (P56_SOURCE_URI, P56_SHA256),
     80: (P80_SOURCE_URI, P80_SHA256),
     104: (P104_SOURCE_URI, P104_SHA256),
     128: (P128_SPEC['source_uri'], P128_SPEC['policy_sha256']),
+    200: (P200_SPEC['source_uri'], P200_SPEC['policy_sha256']),
 }
 
 
 def build_bundle(output, *, project, region, bucket, service_account, run_name, baseline_hours=32):
     if baseline_hours not in AUDITED_BASELINES:
-        raise ValueError("Batch launch requires an audited P32, P56, P80, P104 or P128 baseline")
+        raise ValueError("Batch launch requires an audited P32, P56, P80, P104, P128 or P200 baseline")
     source_uri, baseline_sha256 = AUDITED_BASELINES[baseline_hours]
-    additional_hours = 72 if baseline_hours == 128 else 24
+    standard_spec = STANDARD_SPECS.get(baseline_hours)
+    additional_hours = 72 if standard_spec else 24
     stage_count = additional_hours // 6
-    training_hours, evaluation_hours, job_hours = (90, 18, 110) if baseline_hours == 128 else (30, 12, 44)
+    training_hours, evaluation_hours, job_hours = (90, 18, 110) if standard_spec else (30, 12, 44)
     labels = [f"P{baseline_hours + 6*i}" for i in range(stage_count+1)]
     if not re.fullmatch(r"[a-z][a-z0-9-]{1,61}[a-z0-9]", run_name):
         raise ValueError("Invalid Batch job name")
@@ -55,7 +60,7 @@ def build_bundle(output, *, project, region, bucket, service_account, run_name, 
         "--baseline-hours", str(baseline_hours), '--stage-count', str(stage_count),
         '--training-wall-seconds', str(training_hours*3600), '--evaluation-wall-seconds', str(evaluation_hours*3600)]
     command += ["--corrected-sampler" if baseline_hours == 32 else "--require-corrected-sampler"]
-    if baseline_hours == 128:
+    if standard_spec:
         command += ['--standard-source']
     primary_minimum = 400000 if baseline_hours >= 104 else 100000
     primary_effect = 1.0 if baseline_hours >= 104 else 2.0
@@ -75,8 +80,8 @@ def build_bundle(output, *, project, region, bucket, service_account, run_name, 
         primary_effect_bb100=primary_effect, pilot_pairs=10000, power=.8,
         primary_time_weight=primary_minimum/100000, secondary_effect_bb100=2.,
         cleanup="Batch releases its VM and boot disk; results and full recovery remain in GCS")
-    if baseline_hours == 128:
-        plan.update(baseline=P128_SPEC, evaluation_seed_offset=P128_SPEC['evaluation_seed_offset'],
+    if standard_spec:
+        plan.update(baseline=standard_spec, evaluation_seed_offset=standard_spec['evaluation_seed_offset'],
                     verify_each_stage=True, source_modified=False, config_changed=False,
                     policy_replay_capacity=4000000)
     for name, data in (("job.json", job), ("launch.json", plan)):

@@ -467,6 +467,12 @@ P200 every six hours, then evaluates P200 against P128, every adjacent pair and
 all thirteen policies against Fell Omen 2. The primary retains the 1 bb/100 target
 and 400,000-pair minimum from the previous standard continuation.
 
+The [standard P200 plus 72-hour continuation](docs/P200_CONTINUATION.md) resumes
+the verified P200 full recovery and exports P206 through P272 every six hours.
+It retains the corrected historical trainer and the standard evaluation design:
+P272 versus P200, adjacent checkpoints and all thirteen policies against Fell
+Omen 2 on fresh deals, with a verified full P272 recovery for later continuation.
+
 The [Wide P176 plus 72-hour continuation](docs/WIDE_P176_CONTINUATION.md) resumes
 the verified P176 full recovery, exports P182 through P248 every six hours, then
 compares P248 with P176, each adjacent pair, and all thirteen policies with Fell
