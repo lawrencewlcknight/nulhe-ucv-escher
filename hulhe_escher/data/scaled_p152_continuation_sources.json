@@ -1,0 +1,12 @@
+{
+  "hybrid": {
+    "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-hybrid-p80-plus72-20261202-074033",
+    "policy_sha256": "6c4c877032049760928385b11aeae984974d3ab144e5a1545f2aa84136fddfcd",
+    "source_archive_sha256": "eaf3b3f294869bb1c95335defdb6e0468e6d1cd29721a9bf5691da93f06931a0",
+    "source_fingerprint": "2885cbf44f7b476e106197fa6e33fc1d5012887f85d58deffe3c757aff69d050",
+    "state_manifest_sha256": "6bec1f3eb84fbfdedfc8d3b26ef0e3c8c0cc9c43291ea76871aaf09d2abbca98",
+    "iteration": 3628,
+    "active_seconds": 547430.220806312,
+    "evaluation_seed_offset": 16000000
+  }
+}

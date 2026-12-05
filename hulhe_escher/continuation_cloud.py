@@ -99,7 +99,7 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
     if scaled_variant is not None:
         from .scaled_continuation import source_spec
         pinned = source_spec(scaled_variant) if baseline_hours == 32 else source_spec(scaled_variant, baseline_hours)
-        allowed_stages = ((32, 8), (80, 12)) if scaled_variant == 'hybrid' else ((32, 4), (56, 8))
+        allowed_stages = ((32, 8), (80, 12), (152, 12)) if scaled_variant == 'hybrid' else ((32, 4), (56, 8))
         if scaled_variant == 'deep':
             allowed_stages += ((104, 12), (176, 12))
         if scaled_variant == 'wide':
@@ -112,6 +112,8 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
             originals += [pinned['source_uri'], source_spec('hybrid', 32)['source_uri']]
         if baseline_hours >= 56 or scaled_variant == 'hybrid':
             originals += [source_spec(v, 56)['source_uri'] for v in ('wide', 'deep')]
+        if scaled_variant == 'hybrid' and baseline_hours >= 152:
+            originals.append(source_spec('hybrid', 80)['source_uri'])
         if baseline_hours >= 176:
             originals += [source_spec(v, 104)['source_uri'] for v in ('wide', 'deep')]
         if baseline_hours >= 248:

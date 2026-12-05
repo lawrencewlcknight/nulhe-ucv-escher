@@ -563,3 +563,10 @@ exports P182 through P248 every six hours, and evaluates P248 versus P176, twelv
 adjacent pairs and all thirteen policies against Fell Omen 2. It uses fresh
 evaluation seeds, a `c4-standard-16` VM and the same 90/18/110-hour execution guards.
 Submission is explicit; no chat monitoring is required.
+
+The [Hybrid P152 plus 72-hour continuation](docs/HYBRID_P152_CONTINUATION.md)
+resumes the verified full recovery at iteration 3628 with the unchanged archived
+trainer and corrected policy grouping. It exports P158 through P224 every six
+active hours, then evaluates P224 versus P152, twelve adjacent pairs and all
+thirteen policies against Fell Omen 2 with fresh seeds. It uses `c4-standard-16`,
+eight workers/threads and the existing 90/18/110-hour execution limits.

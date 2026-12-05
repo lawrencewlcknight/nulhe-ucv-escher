@@ -15,12 +15,12 @@ SOURCES = REPO/'hulhe_escher/data/scaled_p56_continuation_sources.json'
 
 
 def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hours=48):
-    if baseline_hours not in (56, 80, 104, 176, 248):
-        raise ValueError('This launcher supports pinned P56, P80, P104, P176 or P248 continuations')
+    if baseline_hours not in (56, 80, 104, 152, 176, 248):
+        raise ValueError('This launcher supports pinned P56, P80, P104, P152, P176 or P248 continuations')
     if type(additional_hours) is not int or additional_hours not in (48, 72):
         raise ValueError('Continuation duration must be 48 or 72 hours')
-    if additional_hours == 72 and (variant, baseline_hours) not in (('wide',104),('wide',176),('wide',248),('deep',104),('deep',176),('hybrid',80)):
-        raise ValueError('72-hour continuation requires pinned Wide P104/P176/P248, Deep P104/P176 or Hybrid P80')
+    if additional_hours == 72 and (variant, baseline_hours) not in (('wide',104),('wide',176),('wide',248),('deep',104),('deep',176),('hybrid',80),('hybrid',152)):
+        raise ValueError('72-hour continuation requires pinned Wide P104/P176/P248, Deep P104/P176 or Hybrid P80/P152')
     if additional_hours == 48 and (variant, baseline_hours) not in (('wide',56),('deep',56),('wide',104)):
         raise ValueError('48-hour continuation requires pinned Wide/Deep P56 or Wide P104')
     stage_count = additional_hours // 6
@@ -36,7 +36,7 @@ def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hou
     protected = []
     for name in ('scaled_continuation_sources.json', 'scaled_p56_continuation_sources.json',
                  'scaled_p80_continuation_sources.json', 'scaled_p104_continuation_sources.json',
-                 'scaled_p176_continuation_sources.json', 'scaled_p248_continuation_sources.json',
+                 'scaled_p152_continuation_sources.json', 'scaled_p176_continuation_sources.json', 'scaled_p248_continuation_sources.json',
                  'hybrid_continuation_sources.json'):
         protected += list(json.loads(SOURCES.with_name(name).read_text()).values())
     if any(uri == s['source_uri'] or uri.startswith(s['source_uri']+'/')
