@@ -472,6 +472,12 @@ the verified P176 full recovery, exports P182 through P248 every six hours, then
 compares P248 with P176, each adjacent pair, and all thirteen policies with Fell
 Omen 2 on fresh deals. It retains the archived trainer and corrected policy sampling.
 
+The [Wide P248 plus 72-hour continuation](docs/WIDE_P248_CONTINUATION.md) resumes
+the verified P248 full recovery and exports P254 through P320 every six hours.
+It preserves the archived trainer and corrected policy sampling, then compares
+P320 with P248, each adjacent pair, and all thirteen policies with Fell Omen 2
+on fresh deals.
+
 The [Sequential P56 comparison](docs/SEQUENTIAL_P56_COMPARISON.md) evaluates
 Sequential against corrected Small, Wide, Deep and Hybrid P56 on fresh seat-swapped
 deals. Four primary tests use 98.75% confidence intervals. The evaluation-only

@@ -103,7 +103,7 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
         if scaled_variant == 'deep':
             allowed_stages += ((104, 12),)
         if scaled_variant == 'wide':
-            allowed_stages += ((104, 8), (104, 12), (176, 12))
+            allowed_stages += ((104, 8), (104, 12), (176, 12), (248, 12))
         if ((baseline_hours, stage_count) not in allowed_stages or corrected_sampler or not require_corrected_sampler
                 or source_uri != pinned['source_uri'] or expected_p8_sha256 != pinned['policy_sha256']):
             raise ValueError(f'Scaled continuation must use its pinned corrected P{baseline_hours} source and stage count')
@@ -114,6 +114,8 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
             originals += [source_spec(v, 56)['source_uri'] for v in ('wide', 'deep')]
         if baseline_hours >= 176:
             originals.append(source_spec('wide', 104)['source_uri'])
+        if baseline_hours >= 248:
+            originals.append(source_spec('wide', 176)['source_uri'])
         if any(output_uri == uri or output_uri.startswith(uri+'/') or uri.startswith(output_uri+'/')
                for uri in originals):
             raise ValueError('Scaled continuation output must preserve both original runs')

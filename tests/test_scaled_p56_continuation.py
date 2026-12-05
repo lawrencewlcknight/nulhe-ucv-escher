@@ -183,7 +183,7 @@ def test_completed_stage_retry_retains_48_hour_contract(tmp_path, monkeypatch):
         continuation.resume_record(root,contract,records['P56'],'P80',last['sha256'],21600.,LABELS)
 
 
-@pytest.mark.parametrize('baseline_hours,stage_count', [(56,8),(104,12),(176,12)])
+@pytest.mark.parametrize('baseline_hours,stage_count', [(56,8),(104,12),(176,12),(248,12)])
 def test_real_nine_policy_offline_evaluation(frozen_source, tmp_path, baseline_hours, stage_count):
     labels=continuation.checkpoint_labels(baseline_hours,stage_count)
     import shutil
@@ -198,7 +198,9 @@ def test_real_nine_policy_offline_evaluation(frozen_source, tmp_path, baseline_h
     (root/'continuation.json').write_text(json.dumps(dict(status='TRAINING_COMPLETE',
         final_recovery_verified=True,smoke=True,baseline_hours=baseline_hours,stage_count=stage_count,
         labels=list(labels),checkpoints=records)))
-    result=evaluation.run_suite(root,tmp_path/'evaluation',workers=1,max_seconds=720,
+    # Fixed eight-pair smoke matches test wiring, not local throughput. Allow
+    # pilot-based planning headroom for thirteen process starts on busy laptops.
+    result=evaluation.run_suite(root,tmp_path/'evaluation',workers=1,max_seconds=2400,
                                 smoke=True,opponent='check_call')
     assert result['status']=='COMPLETE' and len(result['head_to_head'])==len(labels)
     assert result['fo2']['completed_groups']==8

@@ -1,0 +1,12 @@
+{
+  "wide": {
+    "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114",
+    "policy_sha256": "3c802f62db81a2281992a33fb9ab09c3537117d493caffcc269ad600325cdaaf",
+    "source_archive_sha256": "7cfe94e161d64dff9c6eb98bb777f0fb0fefc02da8f1b7b6337ed699257a4f24",
+    "source_fingerprint": "50599477cb1b754a3bb64deaab2dbd816684f066c1e5cf4f60fad19aabad7c92",
+    "state_manifest_sha256": "d92d3074fcc0b1f3b16c5b655e57e22692817d186552dcb258aeda9d7a67fb56",
+    "iteration": 7146,
+    "evaluation_seed_offset": 13000000,
+    "active_seconds": 893195.0374584787
+  }
+}
