@@ -99,6 +99,11 @@ validation/assessment audit measures accuracy per CPU second; a separately
 submitted, gated follow-up trains matched candidates and tests them against
 each other and Fell Omen 2.
 
+The larger [P128 target-precision confirmation](docs/TARGET_PRECISION_CONFIRMATION.md)
+locks current versus combined on 192 fresh positions, with matched hidden-hand
+references and stronger mean-equivalence checks. It runs independently in Batch
+and performs no network training.
+
 Full recovery checkpoints support continued training. Re-run the original
 training command with the same output directory and options, add `--resume`, and
 set `--iterations` to the desired **total** iteration count. For example, after

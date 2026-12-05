@@ -1,5 +1,8 @@
 # P128 regret-target precision and playing-strength experiment
 
+For the larger, locked two-arm follow-up to the completed audit, see
+[P128 target-precision confirmation](TARGET_PRECISION_CONFIRMATION.md).
+
 This experiment tests cheaper, more precise regret supervision before committing
 to a long Hold'em training run. It has **two separately submitted Google Batch
 phases**: a frozen audit, then a gated short learning/playing-strength follow-up.
