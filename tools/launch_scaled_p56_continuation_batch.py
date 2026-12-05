@@ -19,8 +19,8 @@ def build_bundle(output, *, variant, run_name, baseline_hours=56, additional_hou
         raise ValueError('This launcher supports pinned P56, P80, P104, P176 or P248 continuations')
     if type(additional_hours) is not int or additional_hours not in (48, 72):
         raise ValueError('Continuation duration must be 48 or 72 hours')
-    if additional_hours == 72 and (variant, baseline_hours) not in (('wide',104),('wide',176),('wide',248),('deep',104),('hybrid',80)):
-        raise ValueError('72-hour continuation requires pinned Wide P104/P176/P248, Deep P104 or Hybrid P80')
+    if additional_hours == 72 and (variant, baseline_hours) not in (('wide',104),('wide',176),('wide',248),('deep',104),('deep',176),('hybrid',80)):
+        raise ValueError('72-hour continuation requires pinned Wide P104/P176/P248, Deep P104/P176 or Hybrid P80')
     if additional_hours == 48 and (variant, baseline_hours) not in (('wide',56),('deep',56),('wide',104)):
         raise ValueError('48-hour continuation requires pinned Wide/Deep P56 or Wide P104')
     stage_count = additional_hours // 6

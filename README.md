@@ -548,3 +548,12 @@ P38/P44/P50/P56, and evaluate progress against its own P32 and Fell Omen 2.
 The [Hybrid P32 +48-hour continuation](docs/HYBRID_P32_CONTINUATION.md) restores
 Hybrid-P32 with its original archived trainer, exports P38 through P80 every six
 active hours, and evaluates progress against its own P32 and Fell Omen 2.
+
+
+The [Deep P176 plus 72-hour continuation](docs/DEEP_P176_CONTINUATION.md) resumes
+the verified Deep P176 full recovery at iteration 4775. It preserves the archived
+residual trainer, corrected policy grouping and 12-million-row policy replay,
+exports P182 through P248 every six hours, and evaluates P248 versus P176, twelve
+adjacent pairs and all thirteen policies against Fell Omen 2. It uses fresh
+evaluation seeds, a `c4-standard-16` VM and the same 90/18/110-hour execution guards.
+Submission is explicit; no chat monitoring is required.

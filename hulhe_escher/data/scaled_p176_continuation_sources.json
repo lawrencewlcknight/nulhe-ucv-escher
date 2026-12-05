@@ -8,5 +8,15 @@
     "iteration": 5105,
     "evaluation_seed_offset": 8000000,
     "active_seconds": 633881.1984247738
+  },
+  "deep": {
+    "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-deep-p104-plus72-20261202-074033",
+    "policy_sha256": "d176969289e3b249d5a8128840750b24d2537338ea9689f0d8764dd8a20bfc54",
+    "source_archive_sha256": "b216d1205a2d5691a33a29c85399c10ea12bf1ff13f87506cbf05b674e7d43a1",
+    "source_fingerprint": "2a6d386977336c7745d9fbdf535d53ee69387e41c5ce24288dc8a139e10602fd",
+    "state_manifest_sha256": "fbc66035f2c5a5a0684170c9b0d30e27b3665bf8c695a798114e784bdd3bf5ce",
+    "iteration": 4775,
+    "active_seconds": 634031.7102447432,
+    "evaluation_seed_offset": 14000000
   }
 }
