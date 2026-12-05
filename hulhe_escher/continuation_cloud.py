@@ -126,14 +126,14 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
         if scaled_variant is not None:
             raise ValueError('Choose sequential or scaled continuation, not both')
         pinned = sequential_spec(baseline_hours)
-        expected_stages = 12 if baseline_hours == 56 else 4
+        expected_stages = 12 if baseline_hours in (56, 128) else 4
         if (stage_count != expected_stages or corrected_sampler or not require_corrected_sampler
                 or source_uri != pinned['source_uri'] or expected_p8_sha256 != pinned['policy_sha256']):
             raise ValueError(f'Sequential continuation must use its pinned corrected P{baseline_hours} source and {expected_stages} stages')
-        originals = [sequential_spec(hours)['source_uri'] for hours in (8, 32, 56)]
+        originals = [sequential_spec(hours)['source_uri'] for hours in (8, 32, 56, 128)]
         if any(output_uri == uri or output_uri.startswith(uri+'/') or uri.startswith(output_uri+'/')
                for uri in originals):
-            raise ValueError('Sequential continuation output must preserve both original runs')
+            raise ValueError('Sequential continuation output must preserve its source experiments')
     if resume_checkpoint:
         source, trainer = root/'original-run', root/'archived-trainer'
         if sha256_file(source/f'{baseline}.pkl') != expected_p8_sha256:
@@ -246,7 +246,7 @@ def main():
     p.add_argument('--require-corrected-sampler', action='store_true',
                    help='Verify the already corrected archived trainer; do not migrate it again')
     p.add_argument('--sequential-source', action='store_true',
-                   help='Continue the pinned protected sequential P8, P32 or P56 with its unchanged archived trainer')
+                   help='Continue the pinned protected sequential P8, P32, P56 or P128 with its unchanged archived trainer')
     p.add_argument('--standard-source', action='store_true',
                    help='Continue the pinned standard P128 or P200 with its unchanged corrected archived trainer')
     p.add_argument('--scaled-variant', choices=('wide', 'deep', 'hybrid'),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the pinned protected sequential P8+24 continuation; submission is explicit."""
+"""Prepare pinned protected sequential continuations; submission is explicit."""
 import argparse
 import hashlib
 import json
@@ -15,13 +15,14 @@ SOURCE = REPO/'hulhe_escher/data/sequential_continuation_source.json'
 
 
 def build_bundle(output, *, run_name, baseline_hours=8):
-    if baseline_hours not in (8, 32, 56):
-        raise ValueError('Sequential continuation supports pinned P8, P32 or P56 sources')
+    if type(baseline_hours) is not int or baseline_hours not in (8, 32, 56, 128):
+        raise ValueError('Sequential continuation supports pinned P8, P32, P56 or P128 sources')
     sources = {8: json.loads(SOURCE.read_text()),
         32: json.loads(SOURCE.with_name('sequential_p32_continuation_source.json').read_text()),
-        56: json.loads(SOURCE.with_name('sequential_p56_continuation_source.json').read_text())}
+        56: json.loads(SOURCE.with_name('sequential_p56_continuation_source.json').read_text()),
+        128: json.loads(SOURCE.with_name('sequential_p128_continuation_source.json').read_text())}
     spec = sources[baseline_hours]
-    stage_count = 12 if baseline_hours == 56 else 4
+    stage_count = 12 if baseline_hours in (56, 128) else 4
     additional_hours = 6*stage_count
     training_hours, evaluation_hours, job_hours = (90,18,110) if stage_count == 12 else (30,12,44)
     labels = [f'P{baseline_hours+6*i}' for i in range(stage_count+1)]

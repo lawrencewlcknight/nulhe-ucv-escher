@@ -155,9 +155,9 @@ def test_manifest_pin_before_replay_download(pinned,tmp_path,monkeypatch):
             expected_state_manifest_sha256='wrong')
 
 
-@pytest.mark.parametrize('baseline_hours', [8, 32, 56])
+@pytest.mark.parametrize('baseline_hours', [8, 32, 56, 128])
 def test_real_archived_sequential_continuation(tmp_path,monkeypatch,baseline_hours):
-    stage_count = 12 if baseline_hours == 56 else 4
+    stage_count = 12 if baseline_hours in (56, 128) else 4
     stage_seconds = 10 if stage_count == 12 else 3
     labels = [f'P{baseline_hours+6*i}' for i in range(stage_count+1)]
     archived=tmp_path/'archived'
@@ -198,7 +198,7 @@ def test_real_archived_sequential_continuation(tmp_path,monkeypatch,baseline_hou
     assert all(sha256_file(p)==value for p,value in hashes.items())
     assert sha256_file(output/f'{labels[-1]}.pkl')!=sha256_file(output/f'{labels[0]}.pkl')
     assert len(list((output/'training').glob('state_*')))==1
-    if baseline_hours == 56:
+    if stage_count == 12:
         from hulhe_escher.continuation_evaluate import run_suite
         # Synthetic production-shaped networks with reduced fitting/replay budgets.
         report['smoke'] = True
@@ -209,7 +209,7 @@ def test_real_archived_sequential_continuation(tmp_path,monkeypatch,baseline_hou
             (output/f'{label}.json').write_text(json.dumps(marker))
         evaluation = run_suite(output, tmp_path/'evaluation', workers=1,
             max_seconds=1200, smoke=True, opponent='check_call')
-        assert evaluation['status'] == 'COMPLETE' and evaluation['primary'] == 'P128-vs-P56'
+        assert evaluation['status'] == 'COMPLETE' and evaluation['primary'] == f'{labels[-1]}-vs-{labels[0]}'
         assert len(evaluation['head_to_head']) == 13 and len(evaluation['fo2']['estimates']) == 13
 
 

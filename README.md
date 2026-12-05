@@ -461,6 +461,12 @@ independent Batch jobs. Each preserves its trainer and configuration, exports
 six-hour checkpoints, then evaluates against its baseline, adjacent policies and
 Fell Omen 2 on fresh deals.
 
+The [sequential P128 plus 72-hour continuation](docs/SEQUENTIAL_P128_CONTINUATION.md)
+resumes the verified full P128 with the unchanged protected sequential trainer and
+corrected policy sampling. It exports P134 through P200 every six hours, then
+evaluates P200 against P128, each adjacent pair and all thirteen policies against
+Fell Omen 2 on fresh deals. The final full P200 recovery supports another continuation.
+
 The [standard P128 plus 72-hour continuation](docs/P128_CONTINUATION.md) resumes
 the corrected smaller model's verified P128 full state. It exports P134 through
 P200 every six hours, then evaluates P200 against P128, every adjacent pair and
