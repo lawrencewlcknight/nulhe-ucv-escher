@@ -290,6 +290,7 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         critic_branch_width: int | None = None,
         regret_policy_architecture: str = "plain",
         policy_group_sampling: str = "uniform",
+        regret_target_estimator: str = "current",
         critic_network_layers=None,
         calibration_network_layers=None,
         calibration_branch_width: int | None = None,
@@ -305,6 +306,10 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         if regret_policy_architecture not in ("plain", "deep_residual_v1", "hybrid_residual_v1", "protected_sequential_v1"):
             raise ValueError("Unknown regret/policy architecture")
         self.regret_policy_architecture = regret_policy_architecture
+        if regret_target_estimator not in ("current", "precision_combined_v1"):
+            raise ValueError("Unknown regret target estimator")
+        self.regret_target_estimator = regret_target_estimator
+        self._precision_runtime = None
         self.feature_encoder = make_feature_encoder(feature_encoder_id)
         self.critic_min_train_steps = int(critic_min_train_steps)
         self.calibration_min_train_steps = int(calibration_min_train_steps)
@@ -336,6 +341,18 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         super().__init__(*args, **kwargs)
         if self.average_policy_loss != GROUPED_SOFT_TARGET_CROSS_ENTROPY:
             raise ValueError("The structured experiment requires grouped policy CE")
+
+    def _reset_architecture_diagnostics(self):
+        super()._reset_architecture_diagnostics()
+        if self.regret_target_estimator == "precision_combined_v1":
+            from hulhe_escher.precision_training import STAT_KEYS
+            self._architecture_stats.update({key: 0. for key in STAT_KEYS})
+
+    def _regret_target_for_record(self, state, traverser, target):
+        if self.regret_target_estimator == "current":
+            return target
+        from hulhe_escher.precision_training import replacement_target
+        return replacement_target(self, state, traverser, target)
 
     def init_ave_policy_trainer(self):
         # DeepCumuAdv initially discovers OpenSpiel's raw size. From this hook

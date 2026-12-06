@@ -166,6 +166,9 @@ def main(argv=None):
                    "critic_max_updates_per_member": config["baseline_network_train_steps"],
                    **learner_metrics(solver, learner_seconds),
                    "critic_cache": [getattr(m, "last_target_cache_stats", {}) for m in solver.q_value_trainer.members]}
+            if config.get("regret_target_estimator") == "precision_combined_v1":
+                row["target_precision"] = {k: v for k, v in solver._architecture_stats.items()
+                                           if k.startswith("precision_")}
             persistence_started = time.perf_counter()
             if recovery:
                 state_name = f"state_{iteration:06d}"

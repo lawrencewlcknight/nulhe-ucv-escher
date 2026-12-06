@@ -36,6 +36,9 @@ def small_subtree(state, limit=RIVER_NODES, check=lambda:None):
 
 
 class PrecisionRuntime(MomentRuntime):
+    def subtree_guard(self, state, check):
+        return small_subtree(state, check=check)
+
     def street(self,state):
         return len(visible_position(state)['board'])
 
@@ -59,7 +62,7 @@ class PrecisionRuntime(MomentRuntime):
         actor=state.current_player();legal=state.legal_actions()
         mask=np.asarray(state.legal_actions_mask(),bool)
         river=arm in ('river_exact','combined') and self.street(state)==5
-        exact=river and small_subtree(state,check=check)[0]
+        exact=river and self.subtree_guard(state,check)[0]
         enumerate_root=root and actor==hero and arm in ('all_actions','combined')
         if exact or enumerate_root:
             p=self.policy(state);q=np.zeros(3)

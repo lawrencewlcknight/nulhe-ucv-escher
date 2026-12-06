@@ -759,6 +759,10 @@ class UnbiasedControlVariateEscher(VRDeepPDCFRPlus):
             minimum_variance=self.calibration_minimum_variance,
         )
 
+    def _regret_target_for_record(self, state, traverser, target):
+        """Optional target-only transformation; the main traversal return is unchanged."""
+        return target
+
     def dfs(
         self,
         state,
@@ -877,7 +881,7 @@ class UnbiasedControlVariateEscher(VRDeepPDCFRPlus):
         if player == traverser:
             self.regret_trainers[player].add_data(
                 self.get_infostate_tensor(state),
-                estimate.advantages,
+                self._regret_target_for_record(state, traverser, estimate.advantages),
                 legal_mask,
                 self.num_iteration,
             )

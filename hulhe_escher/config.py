@@ -32,7 +32,8 @@ def smoke_config():
 
 def validate_config(config):
     expected = baseline_config()
-    optional = {"critic_branch_width", "policy_group_sampling", "regret_policy_architecture"}
+    optional = {"critic_branch_width", "policy_group_sampling", "regret_policy_architecture",
+                "regret_target_estimator"}
     if not set(expected) <= set(config) or set(config) - set(expected) - optional:
         raise ValueError("Configuration keys differ from the versioned baseline")
     if "critic_branch_width" in config and (
@@ -60,6 +61,15 @@ def validate_config(config):
         raise ValueError("hybrid_residual_v1 requires the versioned 13-layer hybrid trunk and 128-wide branches")
     if config.get("policy_group_sampling", "uniform") not in ("uniform", "objective_mass"):
         raise ValueError("Unknown policy_group_sampling")
+    estimator = config.get("regret_target_estimator", "current")
+    if estimator not in ("current", "precision_combined_v1"):
+        raise ValueError("Unknown regret_target_estimator")
+    if estimator == "precision_combined_v1" and (
+            config["fixed_control_variate_beta"] != 1.0
+            or config["sampling_uniform_floor_mass"] != .2
+            or config["calibration_minimum_variance"] != 1e-5
+            or not config["use_residual_calibration"]):
+        raise ValueError("Precision targets require the confirmed beta, floor and calibration")
     for key in ("advantage_buffer_size", "ave_policy_buffer_size", "baseline_buffer_size",
                 "calibration_buffer_size", "num_traversals", "advantage_batch_size",
                 "ave_policy_batch_size", "baseline_batch_size", "calibration_batch_size",
