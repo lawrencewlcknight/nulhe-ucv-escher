@@ -87,7 +87,7 @@ def run_continuation(source_run, trainer_source, output, *, stage_seconds=21600.
                      wall_seconds=108000., upload_uri=None, allow_smoke=False,
                      resume_checkpoint=None, expected_resume_sha256=None, baseline_hours=8,
                      require_objective_mass=False, verify_each_stage=False, require_protected_sequential=False,
-                     stage_count=4):
+                     stage_count=4, require_precision_targets=False):
     if not all(math.isfinite(x) and x > 0 for x in (stage_seconds, wall_seconds)):
         raise ValueError('Time budgets must be positive and finite')
     labels = checkpoint_labels(baseline_hours, stage_count)
@@ -111,6 +111,11 @@ def run_continuation(source_run, trainer_source, output, *, stage_seconds=21600.
         raise ValueError('Inconsistent smoke metadata')
     if contract['smoke'] and not allow_smoke:
         raise ValueError('Production continuation cannot use a smoke checkpoint')
+    if require_precision_targets:
+        from .precision_continuation import verify_precision_metrics
+        if contract['config'].get('regret_target_estimator') != 'precision_combined_v1':
+            raise ValueError('Precision continuation requires precision_combined_v1')
+        verify_precision_metrics(marker['metrics'], require_targets=not allow_smoke)
     completed, log_prefix = 0, ''
     if resume_checkpoint:
         report, completed = resume_record(root, contract, marker, resume_checkpoint,
@@ -194,6 +199,8 @@ def run_continuation(source_run, trainer_source, output, *, stage_seconds=21600.
             if outcome['returncode'] != 0 or outcome.get('timed_out'):
                 raise RuntimeError(f'Training {label} failed; see stage log')
             record = publish_policy(training, root, label)
+            if require_precision_targets:
+                verify_precision_metrics(record['metrics'], require_targets=not allow_smoke)
             if require_objective_mass:
                 fit = record['metrics'].get('policy_validation', {})
                 if (fit.get('group_sampling') != 'objective_mass'

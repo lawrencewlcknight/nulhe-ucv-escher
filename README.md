@@ -530,6 +530,13 @@ fresh duplicate deals, and a predeclared equal-weight primary comparison.
 
 ## Fresh architecture comparisons
 
+The [Precision P56 plus 72-hour continuation](docs/PRECISION_P56_CONTINUATION.md)
+restores the completed Precision learner with its unchanged archived trainer,
+turn/river target estimator and corrected policy grouping. It exports P62 through
+P128 every six active hours, verifies each full recovery, then evaluates P128
+against P56, all adjacent pairs and every checkpoint against Fell Omen 2. Its
+Batch job uses `c4-standard-16`, eight workers/threads and a 200 GB disk.
+
 The [P128 river resolving experiment](docs/RIVER_RESOLVING_EXPERIMENT.md) tests a
 public imperfect-information river solver around the frozen average policy,
 checks opponent best-response bounds, and conditionally measures playing strength

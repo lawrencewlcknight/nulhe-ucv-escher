@@ -35,7 +35,7 @@ def extract_source(archive, destination):
 
 def download_source(uri, workspace, expected_p8_sha256, baseline_hours=8, *,
                     expected_archive_sha256=None, expected_iteration=None,
-                    expected_state_manifest_sha256=None):
+                    expected_state_manifest_sha256=None, expected_training_manifest_sha256=None):
     baseline = checkpoint_labels(baseline_hours)[0]
     archive = "source.tar.gz" if baseline_hours == 8 else "training_source.tar.gz"
     root=Path(workspace)
@@ -48,6 +48,8 @@ def download_source(uri, workspace, expected_p8_sha256, baseline_hours=8, *,
         raise ValueError('Downloaded policy does not match requested baseline')
     if expected_archive_sha256 and sha256_file(source/archive) != expected_archive_sha256:
         raise ValueError('Archived trainer checksum mismatch')
+    if expected_training_manifest_sha256 and sha256_file(source/'training/manifest.json') != expected_training_manifest_sha256:
+        raise ValueError('Training manifest mismatch before replay download')
     pointer=checked_pointer(source/'training')
     marker=json.loads((source/f'{baseline}.json').read_text())
     if marker['label'] != baseline or marker['recovery'] != pointer['state'] or marker['outer_iteration'] != pointer['iteration']:
@@ -72,7 +74,8 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
               resume_checkpoint=None, expected_resume_sha256=None,
               training_wall_seconds=108000, baseline_hours=8, corrected_sampler=False,
               require_corrected_sampler=False, primary_minimum=100000, primary_effect_bb100=2.,
-              scaled_variant=None, sequential_source=False, standard_source=False, stage_count=4, evaluation_wall_seconds=43200):
+              scaled_variant=None, sequential_source=False, standard_source=False, precision_source=False,
+              stage_count=4, evaluation_wall_seconds=43200):
     validate_design(0, 8, 10000, primary_minimum, 1000000, evaluation_wall_seconds, primary_effect_bb100)
     baseline = checkpoint_labels(baseline_hours, stage_count)[0]
     archive = "source.tar.gz" if baseline_hours == 8 else "training_source.tar.gz"
@@ -86,6 +89,16 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
     if corrected_sampler and require_corrected_sampler:
         raise ValueError('Select migration or verification of an already corrected trainer')
     pinned = None
+    if precision_source:
+        from .precision_continuation import source_spec
+        pinned = source_spec(baseline_hours)
+        if (scaled_variant is not None or sequential_source or standard_source
+                or stage_count != 12 or corrected_sampler or not require_corrected_sampler
+                or source_uri != pinned['source_uri'] or expected_p8_sha256 != pinned['policy_sha256']):
+            raise ValueError('Precision P56 continuation requires its pinned source and twelve stages')
+        if any(output_uri == uri or output_uri.startswith(uri+'/') or uri.startswith(output_uri+'/')
+               for uri in pinned['protected_source_uris']):
+            raise ValueError('Precision continuation must preserve its source experiment')
     if standard_source:
         from .standard_continuation import source_spec
         pinned = source_spec(baseline_hours)
@@ -144,6 +157,8 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
         options = (dict(expected_archive_sha256=pinned['source_archive_sha256'],
                         expected_iteration=pinned['iteration'],
                         expected_state_manifest_sha256=pinned['state_manifest_sha256']) if pinned else {})
+        if precision_source:
+            options['expected_training_manifest_sha256'] = pinned['training_manifest_sha256']
         source,trainer=download_source(source_uri,root,expected_p8_sha256,baseline_hours, **options)
     original_archive_sha256 = sha256_file(source/archive)
     if corrected_sampler:
@@ -152,7 +167,10 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
         for name in ('sampler-migration.json', 'original-P32-verified.json', 'original-P32-verify.log'):
             storage('cp','--if-generation-match=0',root/name,output_uri+'/'+name)
     if require_corrected_sampler:
-        if standard_source:
+        if precision_source:
+            from .precision_continuation import verify_precision_source
+            receipt = verify_precision_source(source, trainer, baseline_hours)
+        elif standard_source:
             from .standard_continuation import verify_standard_source
             receipt = verify_standard_source(source, trainer, baseline_hours)
         elif sequential_source:
@@ -199,10 +217,15 @@ def run_cloud(workspace, source_uri, output_uri, expected_p8_sha256, *,
             wall_seconds=training_wall_seconds, baseline_hours=baseline_hours,
             require_objective_mass=corrected_sampler or require_corrected_sampler,
             verify_each_stage=bool(pinned),
-            require_protected_sequential=sequential_source, stage_count=stage_count)
+            require_protected_sequential=sequential_source, stage_count=stage_count,
+            require_precision_targets=precision_source)
+        if precision_source:
+            from .precision_continuation import continuation_diagnostics
+            continuation_diagnostics(output)
         write_json(output/'provenance.json',dict(source_uri=source_uri,output_uri=output_uri,
             baseline=baseline,expected_baseline_sha256=expected_p8_sha256,original_source_sha256=original_archive_sha256,
             scaled_variant=scaled_variant, sequential_source=sequential_source, standard_source=standard_source,
+            precision_source=precision_source,
             stage_count=stage_count, additional_active_hours=6*stage_count,
             policy_group_sampling='objective_mass' if corrected_sampler or require_corrected_sampler else 'archived_trainer',
             training_source_fingerprint=report['training_source_fingerprint'],
@@ -249,6 +272,8 @@ def main():
                    help='Continue the pinned protected sequential P8, P32, P56 or P128 with its unchanged archived trainer')
     p.add_argument('--standard-source', action='store_true',
                    help='Continue the pinned standard P128 or P200 with its unchanged corrected archived trainer')
+    p.add_argument('--precision-source', action='store_true',
+                   help='Continue pinned Precision P56 using its unchanged precision estimator and archived trainer')
     p.add_argument('--scaled-variant', choices=('wide', 'deep', 'hybrid'),
                    help='Continue a pinned scaled checkpoint with its original archived trainer')
     run_cloud(**vars(p.parse_args()))

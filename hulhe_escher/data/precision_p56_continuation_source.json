@@ -1,0 +1,15 @@
+{
+  "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-precision56-20261206-124404",
+  "policy_sha256": "a49f51e04b93d525a0a1b4eaec0c16eef9d55bb5f1b491d85c25b7db8c6d8c47",
+  "source_archive_sha256": "52085d9fde7ece93ce71680360fb72a029f1c0a7c6a5a7493b11365cb1bafae8",
+  "source_fingerprint": "8adbc8db4784dd0ead41f565b0666504270c3190f4341bc1d4c10dd1c9a8d6a0",
+  "state_manifest_sha256": "0b03b41970128c91e84c55df216f38901db9fdc9119808eb80c37dc1898e849f",
+  "training_manifest_sha256": "c972406ec35608f98ccee255ddff0fde0641546a52f51200b68a522f7c865143",
+  "iteration": 1505,
+  "active_seconds": 201649.76751548957,
+  "main_path_nodes": 499218351,
+  "evaluation_seed_offset": 18000000,
+  "protected_source_uris": [
+    "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-precision56-20261206-124404"
+  ]
+}
