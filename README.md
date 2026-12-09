@@ -455,6 +455,12 @@ compares all three saved P104 policies on fresh seat-swapped deals, with three
 multiplicity-adjusted primary tests. It uses one evaluation-only Batch job and
 downloads only playable policies and provenance, with no refitting or replay.
 
+The [P200 five-network round robin](docs/P200_ROUND_ROBIN.md) evaluates all ten
+pairs of Wide, Standard, Deep, Hybrid and Sequential P200. An excluded pilot
+selects 1–4 million hands per matchup, targeting 90% power for 1 bb/100 with
+99.5% pairwise intervals. One Batch job produces a complete results matrix;
+it does not train or refit policies.
+
 The [Wide P104 plus 72-hour continuation](docs/WIDE_P104_CONTINUATION.md) restores
 the completed Wide-P104 full state with its unchanged archived trainer and corrected
 policy sampling. It exports P110 through P176 every six hours, then evaluates P176

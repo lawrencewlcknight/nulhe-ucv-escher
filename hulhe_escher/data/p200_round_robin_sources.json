@@ -1,0 +1,185 @@
+{
+  "files": {
+    "Wide-P200.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P200.json",
+      "sha256": "8c79cdd28ba3c1f5f1606bde31bb7e0d799147a0e9b2aa03eef9e106e5612270"
+    },
+    "Wide-P200.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P200.pkl",
+      "sha256": "d9dd50d7d4a36dc22f654415ad00d88451e2965924a573fa95246a0666f4b898"
+    },
+    "Standard-P200.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p128-plus72-batch-20261202-000500/P200.json",
+      "sha256": "9abab96b2391fcf55d0d1596b316181eedb14a7a2081478d480c27d533c16cc9"
+    },
+    "Standard-P200.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-p128-plus72-batch-20261202-000500/P200.pkl",
+      "sha256": "881567915a0e11214e2e1e9e2be6a3d7f1b1dee9b83123a5dc5bf487fbbc5d20"
+    },
+    "Deep-P200.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-deep-p176-plus72-20261205/P200.json",
+      "sha256": "b27604aa73070a27930a3525bd347150ef7dd6270a5f1be31fe5cba616fa09a7"
+    },
+    "Deep-P200.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-deep-p176-plus72-20261205/P200.pkl",
+      "sha256": "1b639238d97f71efdd930ed42584fa475173d03346eb2f49383533294b88ed8d"
+    },
+    "Hybrid-P200.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-hybrid-p152-plus72-20261205/P200.json",
+      "sha256": "3a22d9271360991700060de59c8ad26e07aa4e2bd0935492be80076e0ccbe1e8"
+    },
+    "Hybrid-P200.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-hybrid-p152-plus72-20261205/P200.pkl",
+      "sha256": "1bec0aebb720489754b5472604c898cc4506e0efca84dfd1a555006fe02d03be"
+    },
+    "Sequential-P200.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-sequential-p128-plus72-20261205-202213/P200.json",
+      "sha256": "9943778c29f3fd9f6d5fe5b01f856ec4491648093ed36a153f0cbf8d79cef27f"
+    },
+    "Sequential-P200.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-sequential-p128-plus72-20261205-202213/P200.pkl",
+      "sha256": "71db6ea4bf2b4b157acde17002c6e1116a3c91bf707938012b3571aceab35015"
+    }
+  },
+  "policies": {
+    "Wide-P200": {
+      "iteration": 5782,
+      "active_seconds": 720308.748989313,
+      "model": {
+        "type": "structured_hulhe_mlp_v2",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "hidden_layers": [
+          512,
+          512,
+          512
+        ],
+        "branch_width": 128,
+        "output_size": 3
+      },
+      "policy_group_sampling": "objective_mass"
+    },
+    "Standard-P200": {
+      "iteration": 6608,
+      "active_seconds": 720504.7447759877,
+      "model": {
+        "type": "structured_hulhe_mlp_v2",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "hidden_layers": [
+          256,
+          256
+        ],
+        "branch_width": 96,
+        "output_size": 3
+      },
+      "policy_group_sampling": "objective_mass"
+    },
+    "Deep-P200": {
+      "iteration": 5398,
+      "active_seconds": 720468.4782677097,
+      "model": {
+        "type": "structured_hulhe_deep_residual_v1",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "hidden_layers": [
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256
+        ],
+        "branch_width": 128,
+        "output_size": 3,
+        "residual_blocks": 4,
+        "residual_scale": 0.5,
+        "layer_norm_eps": 1e-05,
+        "preactivation": true
+      },
+      "policy_group_sampling": "objective_mass"
+    },
+    "Hybrid-P200": {
+      "iteration": 4675,
+      "active_seconds": 720245.285515731,
+      "model": {
+        "type": "structured_hulhe_hybrid_residual_v1",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "hidden_layers": [
+          512,
+          256,
+          512,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256,
+          256
+        ],
+        "branch_width": 128,
+        "output_size": 3,
+        "wide_residual_layers": [
+          512,
+          256,
+          512
+        ],
+        "deep_residual_blocks": 4,
+        "residual_scale": 0.5,
+        "layer_norm_eps": 1e-05,
+        "preactivation": true,
+        "output_features": [
+          "wide_512",
+          "deep_256"
+        ]
+      },
+      "policy_group_sampling": "objective_mass"
+    },
+    "Sequential-P200": {
+      "iteration": 3937,
+      "active_seconds": 720668.4981450343,
+      "model": {
+        "type": "structured_hulhe_protected_sequential_v1",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "branch_width": 128,
+        "width": 384,
+        "shared_inner": 192,
+        "specialist_inner": 224,
+        "stages": 4,
+        "residual_scale": 0.5,
+        "parameters": 1496067,
+        "diagnostic_only": false
+      },
+      "policy_group_sampling": "objective_mass"
+    }
+  }
+}
