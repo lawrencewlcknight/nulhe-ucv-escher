@@ -1,0 +1,16 @@
+{
+  "source_experiment": "hunl-p368-advanced-search-20261206",
+  "archive_sha256": "130e45a98f1e0b4102f65674d53ececc8d2df303aef450710b885af63edc8b21",
+  "files": {
+    "advanced_search.py": "8a80f7836aa5af65a7411ddafad6dced6155ce0e5154b906785171c898f6bd66",
+    "modicum.py": "427c5ab41bb287ecaa534afd62f0001b23f98572c41daf1941b9a719c81e7598",
+    "range_search.py": "6498153102c7f6d5aa25b537ed4d60c29babdf05c8cb0543acef40888e85c380",
+    "search_evaluate.py": "ffeb79c2cc0155f437586e9403ddaf7a0cdfa5b8de8175b780d13a08aadb2513"
+  },
+  "changes": [
+    "Use native HULHE state adapter and existing HULHE encoder/ranker",
+    "Three fixed-limit actions and native four-bet cap replace no-limit restricted menu and two-raise cutoff",
+    "Omit disabled early-search machinery; no solver, range, gating or mixing changes",
+    "Use one search-vs-blueprint endpoint in the original duplicate-deal evaluator"
+  ]
+}
