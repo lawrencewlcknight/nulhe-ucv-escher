@@ -1,4 +1,4 @@
-"""Fresh 56-hour standard precision run, verified recovery and historical comparisons."""
+"""Fresh 56-hour precision run, verified recovery and historical comparisons."""
 import argparse
 import json
 from pathlib import Path
@@ -10,17 +10,19 @@ import threading
 from .checkpointing import sha256_file, load_checkpoint_payload
 from .experiment_runtime import run_child
 from .precision56_config import (CHECKPOINT_HOURS, SEED, TRAINING_WALL_HOURS,
-    EVALUATION_WALL_HOURS, BUCKET, PREFIX, CAVEAT, configuration, specification)
+    EVALUATION_WALL_HOURS, BUCKET, configuration, specification, experiment_prefix, NETWORKS)
 from .scaling_experiment import memory_gate, sync_analysis, train_stages, transfer
 from .train import source_fingerprint, write_json
 from .wide_data_experiment import data_diagnostics
 
 SOURCE_MANIFEST=Path(__file__).parent/'data/precision56_sources.json'
+WIDE_SOURCE_MANIFEST=Path(__file__).parent/'data/wide_precision56_sources.json'
 
 
-def prepare_historical(root, smoke=False):
+def prepare_historical(root, smoke=False, *, network='standard'):
+    experiment_prefix(network)
     destination=root/'historical';destination.mkdir(exist_ok=False)
-    sources=json.loads(SOURCE_MANIFEST.read_text())
+    sources=json.loads((WIDE_SOURCE_MANIFEST if network=='wide' else SOURCE_MANIFEST).read_text())
     if smoke:
         # Explicit test substitutes. Never publish or label these as historical evidence.
         for label,row in sources['policies'].items():
@@ -35,6 +37,12 @@ def prepare_historical(root, smoke=False):
             if sha256_file(path)!=row['sha256']:
                 raise ValueError('Historical source hash mismatch: '+label)
             payload=load_checkpoint_payload(path)
+            if label=='Precision-Standard-P56':
+                if (payload['training_config']!=configuration()
+                        or payload['outer_iteration']!=row['outer_iteration']
+                        or payload['training_elapsed_seconds']!=row['active_seconds']
+                        or payload['seed']!=SEED):
+                    raise ValueError('Standard Precision P56 contract mismatch')
             grouping = payload.get('policy_refit',{}).get('arm',
                 payload['training_config'].get('policy_group_sampling'))
             if row.get('record_uri'):
@@ -46,6 +54,10 @@ def prepare_historical(root, smoke=False):
                 if (record['sha256']!=row['sha256'] or
                         record['outer_iteration']!=payload['outer_iteration']):
                     raise ValueError('Historical publication record identity mismatch: '+label)
+                if label=='Precision-Standard-P56' and (
+                        record['label']!='P56' or record['smoke'] or record.get('experimental_smoke')
+                        or record['active_seconds']!=row['active_seconds']):
+                    raise ValueError('Standard Precision P56 publication mismatch')
                 # Older corrected exports used the corrected trainer default and
                 # declared its sampler in the publication metrics, not the config.
                 declared=record['metrics']['policy_validation'].get('group_sampling')
@@ -73,15 +85,16 @@ def precision_diagnostics(root):
     return result
 
 
-def run(root, upload_uri=None, smoke=False):
+def run(root, upload_uri=None, smoke=False, network='standard'):
+    prefix=experiment_prefix(network); design=specification(network)
     if smoke and upload_uri:raise ValueError('Smoke runs cannot publish')
-    if not smoke and (not upload_uri or not re.fullmatch(re.escape(BUCKET+'/'+PREFIX)+r'[a-z0-9-]+',upload_uri)):
+    if not smoke and (not upload_uri or not re.fullmatch(re.escape(BUCKET+'/'+prefix)+r'[a-z0-9-]+',upload_uri)):
         raise ValueError('Use a new independent precision56 cloud prefix')
     root=Path(root).resolve();root.mkdir(parents=True,exist_ok=False)
     workers=threads=1 if smoke else 8
-    config_path=root/'scaling-config.json';write_json(config_path,configuration(smoke))
-    write_json(root/'experiment.json',dict(specification(),smoke=smoke,
-        actual_config=configuration(smoke),workers=workers,threads=threads))
+    config_path=root/'scaling-config.json';write_json(config_path,configuration(smoke,network=network))
+    write_json(root/'experiment.json',dict(design,smoke=smoke,
+        actual_config=configuration(smoke,network=network),workers=workers,threads=threads))
     stop=threading.Event()
     def publish():
         while not stop.wait(600):
@@ -92,25 +105,29 @@ def run(root, upload_uri=None, smoke=False):
     try:
         if not smoke:
             transfer('cp','--if-generation-match=0','/workspace/source.tar.gz',upload_uri+'/training_source.tar.gz')
-            prepare_historical(root)
+            prepare_historical(root,network=network)
             setup=run_child([sys.executable,'-m','hulhe_escher.fo2_setup','--assets',str(root/'fo2-assets')],root/'fo2-setup.log',timeout=900)
             if setup['returncode'] or setup.get('timed_out'):raise RuntimeError('Fell Omen 2 setup failed before training')
+        # The wide initialization folds more often; eight smoke trajectories can
+        # miss both later streets. Exercise the estimator, not just the plumbing.
+        gate_trajectories=(32 if network=='wide' else 8) if smoke else 64
         gate=run_child([sys.executable,'-m','hulhe_escher.precision56_preflight',
-            '--output',str(root/'integration'),'--trajectories','8' if smoke else '64'],
+            '--output',str(root/'integration'),'--network',network,'--trajectories',str(gate_trajectories)],
             root/'integration.log',timeout=3600)
         if gate['returncode'] or gate.get('timed_out'):raise RuntimeError('Precision integration gate failed before training')
         memory_gate(root,config_path,workers=workers,threads=threads,small=smoke)
         train_stages(root,config_path,workers=workers,threads=threads,seed=SEED,
             wall_seconds=1800 if smoke else TRAINING_WALL_HOURS*3600,smoke=smoke,
-            upload_uri=upload_uri,checkpoint_hours=CHECKPOINT_HOURS,comparison_caveat=CAVEAT)
-        data_diagnostics(root,configuration(smoke));precision_diagnostics(root)
+            upload_uri=upload_uri,checkpoint_hours=CHECKPOINT_HOURS,comparison_caveat=design['comparison_caveat'])
+        data_diagnostics(root,configuration(smoke,network=network));precision_diagnostics(root)
         write_json(root/'resume.json',dict(training_source_archive='training_source.tar.gz',
             training_manifest='training/manifest.json',latest_pointer='training/latest.json',
             config='scaling-config.json',source_fingerprint=source_fingerprint(),
             instructions='Restore the full latest recovery with the archived source/runtime/config/worker count. '
                          'All auxiliary seeds derive from restored trajectory IDs. Playable policies alone cannot resume.'))
-        if smoke:prepare_historical(root,True)
+        if smoke:prepare_historical(root,True,network=network)
         command=[sys.executable,'-m','hulhe_escher.precision56_evaluate','--root',str(root),
+            '--network',network,
             '--workers',str(workers),'--seconds',str(1200 if smoke else EVALUATION_WALL_HOURS*3600)]
         if smoke:command.append('--smoke')
         outcome=run_child(command,root/'evaluation.log',timeout=1260 if smoke else EVALUATION_WALL_HOURS*3600+60)
@@ -129,4 +146,5 @@ def run(root, upload_uri=None, smoke=False):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',required=True)
     p.add_argument('--upload-uri');p.add_argument('--smoke',action='store_true')
+    p.add_argument('--network',choices=NETWORKS,default='standard')
     args=vars(p.parse_args());run(args.pop('output'),**args)

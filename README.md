@@ -536,6 +536,12 @@ fresh duplicate deals, and a predeclared equal-weight primary comparison.
 
 ## Fresh architecture comparisons
 
+The [Wide Precision 56-hour experiment](docs/WIDE_PRECISION56_EXPERIMENT.md)
+repeats the standard Precision run from scratch with the established wide
+architecture and 12-million-row policy replay. It exports P4/P8 and six-hourly
+policies through P56, retains the original head-to-head and Fell Omen 2 tests,
+and adds a P56 comparison against the completed standard Precision policy.
+
 The [Precision P56 plus 72-hour continuation](docs/PRECISION_P56_CONTINUATION.md)
 restores the completed Precision learner with its unchanged archived trainer,
 turn/river target estimator and corrected policy grouping. It exports P62 through

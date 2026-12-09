@@ -8,14 +8,14 @@ import numpy as np
 import torch
 
 from .config import make_solver
-from .precision56_config import configuration
+from .precision56_config import configuration, NETWORKS
 from .target_precision_exact import run as exact_gate
 from .train import write_json
 from unbiased_escher.parallel_solver import _reservoir_payload, _circular_payload
 
 
-def collect_signature(enabled, trajectories=64):
-    config=configuration(True)
+def collect_signature(enabled, trajectories=64, *, network='standard'):
+    config=configuration(True, network=network)
     config.update(num_traversals=trajectories,
                   regret_target_estimator='precision_combined_v1' if enabled else 'current')
     for key in ('advantage_buffer_size','ave_policy_buffer_size','baseline_buffer_size','calibration_buffer_size'):
@@ -44,18 +44,18 @@ def collect_signature(enabled, trajectories=64):
         precision={k:v for k,v in solver._architecture_stats.items() if k.startswith('precision_')})
 
 
-def run(output, trajectories=64):
+def run(output, trajectories=64, network='standard'):
     torch.set_num_threads(1)
     output=Path(output);output.mkdir(parents=True,exist_ok=False)
     exact=exact_gate(output/'exact.json')
-    control=collect_signature(False,trajectories)
-    candidate=collect_signature(True,trajectories)
+    control=collect_signature(False,trajectories,network=network)
+    candidate=collect_signature(True,trajectories,network=network)
     passed=(exact['maximum_error']<1e-10 and control['signature']==candidate['signature']
             and candidate['precision']['precision_turn_targets']>0
             and candidate['precision']['precision_river_targets']>0)
-    report=dict(passed=passed,control=control,candidate=candidate,
+    report=dict(passed=passed,control=control,candidate=candidate,network=network,
         collection_wall_ratio=candidate['wall_seconds']/control['wall_seconds'],
-        scope='Fresh standard models; fixed model collection preserves main RNG, visits and all non-regret replay. '
+        scope=f'Fresh {network} models; fixed model collection preserves main RNG, visits and all non-regret replay. '
               'Only regret values change. This is a bounded CPU probe, not production throughput or strength.')
     write_json(output/'report.json',report)
     if not passed:raise RuntimeError('Precision integration equivalence gate failed')
@@ -65,4 +65,5 @@ def run(output, trajectories=64):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',required=True)
     p.add_argument('--trajectories',type=int,default=64)
+    p.add_argument('--network',choices=NETWORKS,default='standard')
     run(**vars(p.parse_args()))

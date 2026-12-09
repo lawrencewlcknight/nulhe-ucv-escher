@@ -1,5 +1,9 @@
 # Fresh standard-network precision56 experiment
 
+For the separate repeat using the established wide configuration, see
+[Wide Precision 56](WIDE_PRECISION56_EXPERIMENT.md). The standard configuration
+and its default launch route remain unchanged.
+
 Train from scratch for **56 active hours**, using the confirmed `combined`
 regret-target estimator at every visited traverser turn/river decision. Export
 playable policies at **P4, P8, P14, P20, P26, P32, P38, P44, P50 and P56**.

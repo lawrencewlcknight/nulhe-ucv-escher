@@ -1,4 +1,4 @@
-"""Two primary tests, nineteen adjusted secondary tests, and shared-deal FO2 scores."""
+"""Two primary tests, adjusted secondary comparisons, and shared-deal FO2 scores."""
 import argparse
 import json
 import multiprocessing as mp
@@ -11,7 +11,7 @@ from .checkpointing import sha256_file
 from .evaluation_stats import estimate, sample_plan
 from .fo2_setup import verify_build
 from .learning_evaluate import initialise, collect
-from .precision56_config import CHECKPOINT_HOURS, CAVEAT
+from .precision56_config import CHECKPOINT_HOURS, configuration, specification, NETWORKS
 from .train import write_json
 
 
@@ -77,19 +77,24 @@ def panel(specs, matchups, coefficients, output, *, alpha, seed, workers, second
     return report
 
 
-def comparisons():
+def comparisons(network='standard'):
+    design=specification(network)
+    alpha=design['secondary_alpha']
     labels = [f'P{h}' for h in CHECKPOINT_HOURS]
     result = [('P56-vs-Historical-P56', [('P56', 'Historical-P56')], .025)]
-    result += [(b+'-vs-'+a, [(b, a)], .05/19) for a,b in zip(labels, labels[1:])]
+    result += [(b+'-vs-'+a, [(b, a)], alpha) for a,b in zip(labels, labels[1:])]
     for label in labels[:-1]:
         opponents = (['Historical-P32-1701', 'Historical-P32-1702'] if label=='P32'
                      else ['Historical-'+label])
-        result.append((label+'-vs-Historical-'+label, [(label,b) for b in opponents], .05/19))
-    result.append(('P56-vs-Wide-P56', [('P56','Wide-P56')], .05/19))
+        result.append((label+'-vs-Historical-'+label, [(label,b) for b in opponents], alpha))
+    result.append(('P56-vs-Wide-P56', [('P56','Wide-P56')], alpha))
+    if network=='wide':
+        result.append(('P56-vs-Precision-Standard-P56', [('P56','Precision-Standard-P56')], alpha))
     return result
 
 
-def run(root, *, workers=8, seconds=72000, smoke=False, output=None):
+def run(root, *, workers=8, seconds=72000, smoke=False, output=None, network='standard'):
+    design=specification(network)
     if workers < 1 or seconds <= 0:
         raise ValueError('Workers and evaluation seconds must be positive')
     root = Path(root).resolve()
@@ -99,7 +104,7 @@ def run(root, *, workers=8, seconds=72000, smoke=False, output=None):
     labels = [f'P{h}' for h in CHECKPOINT_HOURS]
     if (training['status']!='TRAINING_COMPLETE' or not training.get('final_recovery_verified')
             or training.get('labels')!=labels or bool(training['smoke'])!=smoke
-            or training['config'].get('regret_target_estimator')!='precision_combined_v1'):
+            or training['config']!=configuration(smoke,network=network)):
         raise ValueError('Require the completed, restored precision56 training contract')
     if not smoke and training['actual_active_seconds'] < 56*3600:
         raise ValueError('Training stopped before P56')
@@ -118,10 +123,11 @@ def run(root, *, workers=8, seconds=72000, smoke=False, output=None):
         specs[label] = dict(kind='checkpoint', checkpoint=str(path), sha256=row['sha256'])
     if bool(sources.get('smoke', False)) != smoke:
         raise ValueError('Historical source smoke mismatch')
-    report = dict(status='EVALUATING', smoke=smoke, head_to_head={},
+    report = dict(status='EVALUATING', smoke=smoke, network=network, head_to_head={},
         primary=['P56-vs-Historical-P56','P56-minus-Historical-P56-vs-FO2'],
-        primary_alpha=.025, secondary_family_size=19, secondary_alpha=.05/19,
-        comparison_caveat=CAVEAT, checkpoint_hours=list(CHECKPOINT_HOURS))
+        primary_alpha=.025, secondary_family_size=design['secondary_family_size'],
+        secondary_alpha=design['secondary_alpha'],
+        comparison_caveat=design['comparison_caveat'], checkpoint_hours=list(CHECKPOINT_HOURS))
     write_json(output/'design.json', report)
     def match(index, item, budget):
         name, legs, alpha = item
@@ -129,13 +135,13 @@ def run(root, *, workers=8, seconds=72000, smoke=False, output=None):
         needed = {x for a,b in legs for x in (a,b)}
         result = panel({k:specs[k] for k in needed}, ms,
             {name:1/len(ms) for name,*_ in ms}, output/name, alpha=alpha,
-            seed=12065601+index*10, workers=workers, seconds=budget, smoke=smoke)
+            seed=design['evaluation_seed']+index*10, workers=workers, seconds=budget, smoke=smoke)
         report['head_to_head'][name]=result
         write_json(output/'report.json', report)
         return result
     try:
         # Primary tests get protected budgets before the secondary learning curve.
-        all_matches = comparisons()
+        all_matches = comparisons(network)
         match(0, all_matches[0], min(.12*seconds, deadline-time.monotonic()))
         assets = root/'fo2-assets'
         build = verify_build(assets) if not smoke else None
@@ -143,7 +149,7 @@ def run(root, *, workers=8, seconds=72000, smoke=False, output=None):
         fo2_specs['fo2'] = dict(kind='check_call') if smoke else dict(kind='fo2', assets=str(assets))
         ms = [(k,k,'fo2',10000+100*i) for i,k in enumerate([*labels,'Historical-P56'])]
         report['fo2'] = panel(fo2_specs, ms, {'P56':1.,'Historical-P56':-1.},
-            output/'fo2', alpha=.025, seed=12075601, workers=workers,
+            output/'fo2', alpha=.025, seed=design['evaluation_seed']+10000, workers=workers,
             seconds=min(.4*seconds, deadline-time.monotonic()), smoke=smoke, descriptive=True)
         report['fo2']['opponent_variant'] = 'OFFLINE check/call' if smoke else 'Fell Omen 2, free-fold-to-check adaptation'
         report['fo2']['build'] = build
@@ -171,6 +177,7 @@ def main():
     p.add_argument('--root', required=True);p.add_argument('--workers',type=int,default=8)
     p.add_argument('--seconds',type=float,default=72000);p.add_argument('--smoke',action='store_true')
     p.add_argument('--output',help='Fresh evaluation-only directory; defaults to ROOT/evaluation')
+    p.add_argument('--network',choices=NETWORKS,default='standard')
     run(**vars(p.parse_args()))
 
 
