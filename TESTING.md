@@ -281,3 +281,41 @@ additionally runs the pinned local Java opponent against both smoke policies.
 It needs the assets prepared with `python -m hulhe_escher.fo2_setup`. No cloud
 resources or remote poker games are created by these tests. Full-capacity memory
 profiling and an eight-active-hour production run require a suitable VM.
+
+## Wide P320 range-aware river learning
+
+The new `test_river_learning_*` tests cover independent minimax and native payoff
+references, full 1,081-hand teacher targets, source/split integrity, paired fitting,
+suit invariance, committed range updates, playable reload, exact multi-arm river
+integration, pilot/sample-plan statistics, unsupported-range fallback and Batch
+publication. The real end-to-end smoke builds a tiny panel, trains all four
+models, audits held-out positions and evaluates fresh paired deals using a
+check/call fixture. Its numerical strength results are not evidence of poker
+improvement.
+
+```bash
+python -m pytest -q tests/test_river_learning_data.py \
+  tests/test_river_learning_model.py tests/test_river_learning_audit.py \
+  tests/test_river_learning_evaluate.py tests/test_river_learning_cloud.py \
+  tests/test_river_learning_experiment.py
+```
+
+The smoke test takes roughly two to three minutes locally. No cloud job is
+launched by these tests. See [the experiment guide](docs/WIDE_P320_RIVER_LEARNING.md)
+for the source pin, production design and runtime limits.
+
+## Wide Precision/ReBeL training
+
+`python -m pytest -q tests/test_rebel*.py` covers the public-belief representation,
+exact card removal, all-hand supervision, full native betting-tree CFR, an
+independent private-type river oracle, fixed-payoff CFR-AVG/CFR-D equivalence,
+exact-BR warm starts, public-chance importance sampling, and private-information
+isolation. It also exercises actual P4/P8 smoke stages, both playable exports,
+and exact continuation of both branches' models, optimizers, replay and RNGs.
+Cloud tests check immutable preparation, publication order, analytical-only
+filters and evaluation sample rules. No paid job is launched.
+
+The [experiment guide](docs/WIDE_REBEL32.md) distinguishes the implemented ReBeL
+mechanisms from resource adaptations. Production startup additionally runs a
+full-replay memory check and complete-budget search checks on all four streets.
+Passing these tests establishes implementation consistency, not poker strength.

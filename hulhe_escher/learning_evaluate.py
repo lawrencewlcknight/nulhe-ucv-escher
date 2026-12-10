@@ -32,6 +32,9 @@ def load_policy(spec, game):
     if kind == "ensemble":
         from .p104_ensemble import EnsemblePolicy
         return EnsemblePolicy(game, spec["manifest"])
+    if kind == "rebel_public":
+        from .rebel32_training import load_playable
+        return load_playable(spec["checkpoint"], game)
     if kind == "fo2":
         policy = FellOmen2Policy(game, spec["assets"], free_fold="check")
         atexit.register(policy.close)

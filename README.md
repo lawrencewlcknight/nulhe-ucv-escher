@@ -600,3 +600,13 @@ trainer and corrected policy grouping. It exports P158 through P224 every six
 active hours, then evaluates P224 versus P152, twelve adjacent pairs and all
 thirteen policies against Fell Omen 2 with fresh seeds. It uses `c4-standard-16`,
 eight workers/threads and the existing 90/18/110-hour execution limits.
+
+The [Wide P320 range-aware river-learning experiment](docs/WIDE_P320_RIVER_LEARNING.md) tests a small auxiliary river policy trained on full-range CFR targets, with matched imitation controls and a paired FO2 confirmation test.
+
+The [Wide Precision/ReBeL 32-hour experiment](docs/WIDE_REBEL32.md) starts fresh,
+adds complete-current-street public-belief search and all-compatible-hand value
+and policy supervision, and exports P4/P8/P14/P20/P26/P32. It retains the wide
+Precision UCV baseline, restores both learning branches, and evaluates learned
+policies without online search against UCV-only exports, earlier checkpoints
+and Fell Omen 2. Its Google Batch launcher prepares locally unless submission
+is explicitly requested.
