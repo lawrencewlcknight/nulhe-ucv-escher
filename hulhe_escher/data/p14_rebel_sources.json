@@ -1,0 +1,79 @@
+{
+  "files": {
+    "Wide-P14.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide32-batch-20261122/P14.pkl",
+      "sha256": "2ae6f24d6d10cea57f000ec595fea20d994300bad0c02e24eb2763a303ed3689"
+    },
+    "Wide-P14.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide32-batch-20261122/P14.json",
+      "sha256": "9dfdf1268605efc1325f2b486dcd72a66a1a1696a92957477b9e29a16d46ddd4"
+    },
+    "Rebel-P14.rebel.pt": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P14.rebel.pt",
+      "sha256": "acc9f23c780eca6d265bb31459e4b1419b510c7a19f65c60409113cb60ce21a9"
+    },
+    "Rebel-P14.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P14.json",
+      "sha256": "23437ed48f66699203f5555e26eb26a98a3e1a7b721903e259380cf63e98d3b3"
+    },
+    "verify-Rebel-P14.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/verify-P14.json",
+      "sha256": "7d3c4abba78196db42e6daed529655f86eb68701ca12d4ac652d425c777d97fb"
+    }
+  },
+  "policies": {
+    "Wide-P14": {
+      "iteration": 423,
+      "active_seconds": 50447.51305322799,
+      "model": {
+        "type": "structured_hulhe_mlp_v2",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "hidden_layers": [
+          512,
+          512,
+          512
+        ],
+        "branch_width": 128,
+        "output_size": 3
+      }
+    },
+    "Rebel-P14": {
+      "iteration": 184,
+      "active_seconds": 50604.952344151985,
+      "ucv_active_seconds": 29871.336785877993,
+      "public_model": {
+        "width": 1536,
+        "depth": 6,
+        "canonicalize": false,
+        "prior_uniform_mix": 0.01
+      },
+      "prior_model": {
+        "type": "structured_hulhe_mlp_v2",
+        "layout": {
+          "name": "strategic_player_v5",
+          "total_size": 417,
+          "card_size": 208,
+          "strategic_size": 95
+        },
+        "hidden_layers": [
+          512,
+          512,
+          512
+        ],
+        "branch_width": 128,
+        "output_size": 3
+      }
+    }
+  },
+  "caveats": [
+    "ReBeL source run failed at P20; this comparison uses its independently verified P14 only.",
+    "P14 denotes total active training time, not equal UCV iterations or experience.",
+    "ReBeL trained on the Wide Precision recipe; original Wide used the original Wide recipe.",
+    "Frozen learned public policy with no online search; no checkpoint restoration or replay is required."
+  ]
+}

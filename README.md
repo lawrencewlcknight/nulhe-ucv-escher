@@ -254,6 +254,10 @@ the strategy. See [FELL_OMEN2.md](docs/FELL_OMEN2.md) before longer benchmarks.
 
 ## Four-plus-four-hour learning experiment
 
+For the evaluation-only comparison of original Wide P14 with Wide ReBeL32 P14,
+see [the P14 comparison protocol](docs/P14_REBEL_COMPARISON.md). It runs without
+online search in the new project `praxis-citron-391817`, using Google Batch in Iowa.
+
 See [the learning experiment protocol](docs/LEARNING_EXPERIMENT.md) for P4/P8
 training and restart, statistically planned head-to-head and Fell Omen 2
 comparisons, memory/throughput preflight and the reviewable Google Cloud launcher.
