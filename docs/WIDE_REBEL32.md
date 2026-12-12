@@ -1,5 +1,8 @@
 # Wide Precision with ReBeL public-belief training
 
+For the verified P14 recovery of the failed `hulhe-wide-rebel32-20261210-083314`
+run, see [the P14-to-P32 continuation](WIDE_REBEL_P14_CONTINUATION.md).
+
 This is a fresh **32-hour** experiment based on `hulhe-wide-precision56`. It
 keeps that experiment's wide UCV networks, Precision estimator, twelve-million-row
 average-policy replay, and corrected objective-mass grouping. Checkpoints are

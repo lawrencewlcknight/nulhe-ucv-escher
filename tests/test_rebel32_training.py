@@ -1,6 +1,11 @@
 """Real smoke stages, playable exports, and exact joint UCV/ReBeL recovery."""
 from copy import deepcopy
+import hashlib
+import io
 import json
+from pathlib import Path
+import shutil
+import tarfile
 
 import numpy as np
 import pytest
@@ -144,3 +149,169 @@ def test_resume_rejects_changed_contract_and_skipped_checkpoint(completed, monke
     monkeypatch.setattr(training, 'source_fingerprint', lambda: 'different-source-identity')
     with pytest.raises(ValueError, match='manifest differs'):
         training.stage(completed['root'], 'P14', workers=1, threads=1, smoke=True)
+
+
+def source_fixture(tmp_path, monkeypatch, *, mutate=None):
+    repository = Path(training.__file__).resolve().parents[1]
+    sources = {name: (repository/name).read_bytes() for name in
+               ('hulhe_escher/rebel32_training.py', 'hulhe_escher/game.py')}
+    if mutate:
+        mutate(sources)
+    archive = tmp_path/'original.tar.gz'
+    with tarfile.open(archive, 'w:gz') as bundle:
+        for name, data in sources.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
+    digest = hashlib.sha256()
+    for name, data in sorted(sources.items()):
+        digest.update(name.encode())
+        digest.update(data)
+    monkeypatch.setattr(training, 'ORIGINAL_SOURCE_SHA256', training.sha256_file(archive))
+    monkeypatch.setattr(training, 'ORIGINAL_SOURCE_FINGERPRINT', digest.hexdigest())
+    return archive
+
+
+def test_original_source_guard_checks_archive_and_learning_files(tmp_path, monkeypatch):
+    archive = source_fixture(tmp_path, monkeypatch)
+    report = training.audit_original_resume_source(archive)
+    assert report['checked_original_files'] == 2
+    assert report['learning_functions_unchanged']
+    archive.write_bytes(archive.read_bytes()+b'changed')
+    with pytest.raises(ValueError, match='pinned original training source archive'):
+        training.audit_original_resume_source(archive)
+
+
+@pytest.mark.parametrize('file', ['hulhe_escher/game.py', 'hulhe_escher/rebel32_training.py'])
+def test_original_source_guard_rejects_learning_changes(tmp_path, monkeypatch, file):
+    def mutate(sources):
+        if file.endswith('game.py'):
+            sources[file] += b'\n# A different original game implementation.\n'
+        else:
+            sources[file] = sources[file].replace(b'solver.iteration()', b'solver.iteration(changed=True)')
+    archive = source_fixture(tmp_path, monkeypatch, mutate=mutate)
+    with pytest.raises(ValueError, match='training source changed|training algorithm functions changed'):
+        training.audit_original_resume_source(archive)
+
+
+def test_original_source_guard_rejects_incorrect_original_fingerprint(tmp_path, monkeypatch):
+    archive = source_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(training, 'ORIGINAL_SOURCE_FINGERPRINT', 'wrong')
+    with pytest.raises(ValueError, match='fingerprint differs'):
+        training.audit_original_resume_source(archive)
+
+
+def test_pinned_p14_migration_preserves_full_state_and_future_native_resume(completed, tmp_path, monkeypatch):
+    root = tmp_path/'training'
+    shutil.copytree(completed['root'], root)
+    training.stage(root, 'P14', workers=1, threads=1, smoke=True)
+    original_manifest = (root/'manifest.json').read_bytes()
+    original = read_training_state(root/'recovery/P14')
+    original_recovery = (root/'recovery/P14/manifest.json').read_bytes()
+    monkeypatch.setattr(training, 'ORIGINAL_SOURCE_FINGERPRINT', completed['manifest']['source_fingerprint'])
+    monkeypatch.setattr(training, 'ORIGINAL_P14_RECOVERY_SHA256', training.sha256_file(root/'recovery/P14/manifest.json'))
+    monkeypatch.setattr(training, 'source_fingerprint', lambda: 'reviewed-operational-recovery-patch')
+    audited = []
+    monkeypatch.setattr(training, 'audit_original_resume_source', lambda archive: audited.append(archive))
+    archive = tmp_path/'pinned-source.tar.gz'
+    report = training.verify(root, 'P14', workers=1, threads=1, smoke=True, resume_source_archive=archive)
+    assert report['verified'] and report['source_migration_checked']
+    assert (root/'manifest.json').read_bytes() == original_manifest
+    assert (root/'recovery/P14/manifest.json').read_bytes() == original_recovery
+    with pytest.raises(ValueError, match='manifest differs'):
+        training.stage(root, 'P20', workers=1, threads=1, smoke=True)
+    training.stage(root, 'P20', workers=1, threads=1, smoke=True, resume_source_archive=archive)
+    assert len(audited) == 2
+    restored = read_training_state(root/'recovery/P20')
+    assert restored['completed_labels'] == ['P4', 'P8', 'P14', 'P20']
+    assert restored['ucv']['solver']['num_iteration'] == original['ucv']['solver']['num_iteration']+1
+    assert restored['public_learner']['policy_steps'] == original['public_learner']['policy_steps']+1
+    assert restored['public_learner']['policy_replay']['total_added'] > original['public_learner']['policy_replay']['total_added']
+    assert restored['contract']['source_fingerprint'] == 'reviewed-operational-recovery-patch'
+    migration = json.loads((root/'source-migration.json').read_text())
+    assert migration['algorithm_changed'] is False and migration['full_state_restored']
+    assert training.verify(root, 'P20', workers=1, threads=1, smoke=True)['verified']
+    # Subsequent stages use the current exact contract without any import flag.
+    training.stage(root, 'P26', workers=1, threads=1, smoke=True)
+    assert training.verify(root, 'P26', workers=1, threads=1, smoke=True)['verified']
+
+
+@pytest.mark.parametrize('change', ['runtime', 'workers', 'fingerprint', 'pointer', 'recovery'])
+def test_p14_migration_rejects_every_other_contract_or_source_mismatch(completed, tmp_path, monkeypatch, change):
+    root = tmp_path
+    saved = deepcopy(completed['manifest'])
+    current = deepcopy(saved)
+    current['source_fingerprint'] = 'new-source'
+    monkeypatch.setattr(training, 'ORIGINAL_SOURCE_FINGERPRINT', saved['source_fingerprint'])
+    state = root/'recovery/P14'
+    state.mkdir(parents=True)
+    (state/'manifest.json').write_text('pinned recovery')
+    checksum = training.sha256_file(state/'manifest.json')
+    monkeypatch.setattr(training, 'ORIGINAL_P14_RECOVERY_SHA256', checksum)
+    pointer = dict(label='P14', state='recovery/P14', recovery_manifest_sha256=checksum)
+    if change == 'runtime':
+        saved['runtime']['torch'] = 'different'
+    elif change == 'workers':
+        saved['workers'] = 99
+    elif change == 'fingerprint':
+        saved['source_fingerprint'] = 'some-other-source'
+    elif change == 'pointer':
+        pointer['label'] = 'P20'
+    elif change == 'recovery':
+        (state/'manifest.json').write_text('corrupted recovery')
+    (root/'manifest.json').write_text(json.dumps(saved))
+    (root/'latest.json').write_text(json.dumps(pointer))
+    monkeypatch.setattr(training, 'audit_original_resume_source', lambda archive: pytest.fail('Source audit must follow contract checks'))
+    with pytest.raises(ValueError, match='migration requires|restricted to|checksum differs'):
+        training.resume_contract(root, current, tmp_path/'source.tar.gz')
+
+
+def test_verification_failure_persists_phase_and_traceback(completed, tmp_path, monkeypatch):
+    (tmp_path/'manifest.json').write_text(json.dumps(completed['manifest']))
+    def fail(*args):
+        raise ValueError('Deliberate damaged replay shard')
+    monkeypatch.setattr(training, 'restore_bundle', fail)
+    with pytest.raises(ValueError, match='damaged replay'):
+        training.verify(tmp_path, 'P8', workers=1, threads=1, smoke=True)
+    report = json.loads((tmp_path/'verify-P8.json').read_text())
+    assert report['verified'] is False
+    assert report['phase'] == 'full_state_restore'
+    assert report['error_type'] == 'ValueError'
+    assert 'Deliberate damaged replay shard' in report['traceback']
+
+
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf'), float('-inf')])
+def test_export_verification_rejects_identical_nonfinite_weights(invalid):
+    weights = torch.tensor([0., invalid])
+    with pytest.raises(ValueError, match='must be finite'):
+        training._assert_exact_finite_weights(weights, weights.clone())
+
+
+def test_export_verification_does_not_relax_weight_equality():
+    with pytest.raises(AssertionError):
+        training._assert_exact_finite_weights(torch.tensor([1.]), torch.tensor([1.0000001]))
+
+
+@pytest.mark.parametrize('invalid', [1e-7, float('nan')])
+def test_prediction_failure_records_exact_error_without_weakening_check(completed, tmp_path, monkeypatch, invalid):
+    root = tmp_path/'training'
+    shutil.copytree(completed['root'], root)
+    original_policy = training.RebelLearner.policy
+    def changed_policy(self, pbs, prior):
+        result = original_policy(self, pbs, prior)
+        result[0, 0] += invalid
+        return result
+    monkeypatch.setattr(training.RebelLearner, 'policy', changed_policy)
+    with pytest.raises((AssertionError, ValueError)):
+        training.verify(root, 'P8', workers=1, threads=1, smoke=True)
+    report = json.loads((root/'verify-P8.json').read_text())
+    assert report['verified'] is False
+    assert report['phase'] == 'policy_predictions'
+    diagnostics = report['prediction_diagnostics']
+    if np.isfinite(invalid):
+        assert diagnostics['maximum_absolute_error'] == pytest.approx(invalid)
+        assert diagnostics['expected_finite'] and diagnostics['actual_finite']
+    else:
+        assert diagnostics['maximum_absolute_error'] is None
+        assert diagnostics['expected_finite'] is False
+    assert report['traceback']

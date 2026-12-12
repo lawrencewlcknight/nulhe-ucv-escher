@@ -74,14 +74,14 @@ gcloud services enable batch.googleapis.com compute.googleapis.com \
   --project=praxis-citron-391817
 gcloud projects add-iam-policy-binding praxis-citron-391817 \
   --member='serviceAccount:494844078624-compute@developer.gserviceaccount.com' \
-  --role=roles/batch.agent --condition=None
+  --role=roles/batch.agentReporter --condition=None
 gcloud projects add-iam-policy-binding praxis-citron-391817 \
   --member='serviceAccount:494844078624-compute@developer.gserviceaccount.com' \
   --role=roles/logging.logWriter --condition=None
 ```
 
 The existing account already has project Editor access, including storage
-access. These commands make its Batch-agent and logging roles explicit; they
+access. These commands make its Batch Agent Reporter and logging roles explicit; they
 do not remove or expand its existing storage grants. No setup command has been
 executed as part of implementing this experiment.
 
@@ -115,7 +115,7 @@ its new project's bucket, not the old project's artifacts. Existing run prefixes
 cannot be overwritten: use a fresh run name after a failed partial submission.
 
 The project needs billing, enabled Batch/Compute/Logging/Storage APIs, usable
-C4 regional quota and networking. The runtime identity needs Batch agent,
+C4 regional quota and networking. The runtime identity needs Batch Agent Reporter,
 Logging writer and bucket object access; the submitter needs permission to
 submit Batch jobs and act as that identity. The launcher does not enable APIs,
 change IAM or create buckets. Google Batch releases the VM and disk after the

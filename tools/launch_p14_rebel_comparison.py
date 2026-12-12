@@ -147,7 +147,7 @@ def _cloud_json(command):
     return json.loads(result.stdout)
 
 
-def verify_cloud_destination(plan):
+def verify_cloud_destination(plan, *, artifact_description='the two playable policies and analysis files'):
     """Read-only checks: never create buckets, enable billing, or change IAM."""
     project = _cloud_json(['gcloud', 'projects', 'describe', plan['project']])
     number = str(project['projectNumber'])
@@ -175,7 +175,7 @@ def verify_cloud_destination(plan):
         raise ValueError('Destination bucket location is missing from cloud metadata')
     if location != plan['region']:
         print(f'Notice: storage remains in {location}, while Batch compute runs in {plan["region"]}. '
-              'This small evaluation transfers only the two playable policies and analysis files; '
+              f'This experiment transfers {artifact_description}; '
               'cross-region transfer charges may apply. No new bucket is created.')
     account = _cloud_json(['gcloud', 'iam', 'service-accounts', 'describe', plan['service_account'],
                            '--project', plan['project']])

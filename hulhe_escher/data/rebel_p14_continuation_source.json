@@ -1,0 +1,610 @@
+{
+  "schema_version": 1,
+  "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314",
+  "source_run": "hulhe-wide-rebel32-20261210-083314",
+  "label": "P14",
+  "source_fingerprint": "865bc5fe42ac98fddf56fa4fb09d7b3f7c0803d4fed7b8c5d3f74976869122a8",
+  "source_archive": "training_source.tar.gz",
+  "runtime": {
+    "python": "3.11.2",
+    "torch": "2.7.0+cpu",
+    "numpy": "1.26.4",
+    "open_spiel": "1.6.3",
+    "ray": "2.51.2"
+  },
+  "workers": 8,
+  "threads": 8,
+  "contract": {
+    "design": {
+      "protocol": "hulhe_wide_precision_rebel32_v1",
+      "seed": 20261115,
+      "baseline": {
+        "game_name": "HULHE",
+        "advantage_buffer_size": 250000,
+        "ave_policy_buffer_size": 12000000,
+        "baseline_buffer_size": 1000000,
+        "learning_rate": 0.001,
+        "num_traversals": 10000,
+        "advantage_network_train_steps": 750,
+        "ave_policy_network_train_steps": 5000,
+        "baseline_network_train_steps": 2500,
+        "advantage_batch_size": 2048,
+        "ave_policy_batch_size": 2048,
+        "baseline_batch_size": 2048,
+        "num_layers": 3,
+        "num_hiddens": 512,
+        "critic_network_layers": [
+          192,
+          192
+        ],
+        "calibration_network_layers": [
+          128,
+          128
+        ],
+        "calibration_branch_width": 64,
+        "reinitialize_advantage_networks": false,
+        "reinitialize_imm_regret_networks": true,
+        "use_regret_matching_argmax": true,
+        "epsilon": 0.6,
+        "fit_advantage": true,
+        "use_baseline": true,
+        "alpha": 2.3,
+        "gamma": 2.0,
+        "device": "cpu",
+        "evaluation_frequency": 0,
+        "max_num_iterations": 1000000,
+        "preserve_evaluation_rng": true,
+        "evaluate_initial_policy": false,
+        "early_evaluation_node_thresholds": [],
+        "q_gradient_clip_norm": 10.0,
+        "q_ensemble_size": 2,
+        "beta_min": 0.0,
+        "beta_max": 2.0,
+        "beta_ridge": 0.0001,
+        "fixed_control_variate_beta": 1.0,
+        "force_prediction_gate_zero": true,
+        "use_instantaneous_predictor": false,
+        "sampling_uniform_floor_mass": 0.2,
+        "calibration_buffer_size": 1000000,
+        "calibration_batch_size": 2048,
+        "calibration_train_steps": 2000,
+        "calibration_learning_rate": 0.001,
+        "calibration_minimum_variance": 1e-05,
+        "prediction_gate_ema_decay": 0.9,
+        "prediction_gate_initial": 0.0,
+        "use_residual_calibration": true,
+        "regret_network_type": "mlp",
+        "regret_residual_width": 64,
+        "regret_residual_blocks": 4,
+        "regret_policy_gradient_clip_norm": 10.0,
+        "anneal_start_nodes": null,
+        "anneal_end_nodes": null,
+        "anneal_final_learning_rate": null,
+        "critic_target_average_window": 4,
+        "average_policy_loss": "grouped_soft_target_cross_entropy",
+        "average_policy_reset_each_fit": true,
+        "average_policy_network_layers": [
+          512,
+          512,
+          512
+        ],
+        "average_policy_learning_rate": 0.003,
+        "average_policy_train_steps": 20000,
+        "paired_legacy_network_layers": [
+          64,
+          64,
+          64
+        ],
+        "paired_legacy_learning_rate": 0.001,
+        "paired_legacy_train_steps": 5000,
+        "structured_branch_width": 128,
+        "cache_frozen_critic_targets": true,
+        "feature_encoder_id": "hulhe_strategic_limit_v5",
+        "cache_frozen_regret_targets": true,
+        "uniform_regret_ties": true,
+        "policy_validation_fraction": 0.05,
+        "policy_validation_steps": [
+          500,
+          1000,
+          2500,
+          5000,
+          10000,
+          20000
+        ],
+        "critic_min_train_steps": 250,
+        "calibration_min_train_steps": 100,
+        "critic_branch_width": 96,
+        "policy_group_sampling": "objective_mass",
+        "regret_target_estimator": "precision_combined_v1"
+      },
+      "rebel": {
+        "search_iterations": 1024,
+        "warm_start_iterations": 15,
+        "search_algorithm": "cfr_avg",
+        "max_search_nodes": 4096,
+        "exploration_probability": 0.25,
+        "episodes_per_cycle": 8,
+        "value_updates": 32,
+        "policy_updates": 32,
+        "public_batch_size": 8,
+        "width": 1536,
+        "depth": 6,
+        "learning_rate": 0.0003,
+        "prior_uniform_mix": 0.01,
+        "canonicalize": false,
+        "zero_value_output": false,
+        "value_replay_capacity": 2048,
+        "policy_replay_capacity": 8192,
+        "search_workers": 8,
+        "cycle_guard_seconds": 7200
+      },
+      "checkpoint_hours": [
+        4,
+        8,
+        14,
+        20,
+        26,
+        32
+      ],
+      "active_training_hours": 32,
+      "initialization": "Fresh UCV and public-belief networks, replay, optimizers and RNGs",
+      "active_clock": "UCV iteration plus public-belief collection, search and fitting; excludes export and persistence",
+      "search": "Full native current-street tree, alternating signed Linear CFR-AVG, no action pruning",
+      "supervision": "All board-compatible private hands for both players; exact blocker conditioning",
+      "ucv_connection": "Current frozen regret strategy conditions a residual public-belief policy initializer",
+      "deployment": "Learned public-belief policy without online search; UCV-only average policy also exported",
+      "primary": "P32 learned public-belief policy versus its same-run UCV-only P32 export",
+      "primary_alpha": 0.05,
+      "secondary_alpha": 0.004545454545454546,
+      "evaluation_seed": 12103201,
+      "pilot_pairs": 1000,
+      "minimum_pairs": 10000,
+      "maximum_pairs": 1000000,
+      "effect_bb100": 2.0,
+      "target_power": 0.8,
+      "training_wall_hours": 44,
+      "evaluation_wall_hours": 20,
+      "max_job_hours": 72,
+      "automatic_retries": 0,
+      "caveats": [
+        "This is a UCV/ReBeL hybrid, not the unreleased original ReBeL poker code.",
+        "Current-regret policy conditioning and finite training resources are explicit adaptations.",
+        "Modified CFR-AVG with learned leaves has no claimed safety or equilibrium guarantee.",
+        "Equal total active time gives fewer UCV iterations than an ordinary Wide Precision run.",
+        "One training seed; statistical intervals cover deal sampling, not training-seed variability.",
+        "Evaluation must finish its pilot-planned sample; a time cap can leave it inconclusive."
+      ]
+    },
+    "smoke": false,
+    "workers": 8,
+    "threads": 8,
+    "source_fingerprint": "865bc5fe42ac98fddf56fa4fb09d7b3f7c0803d4fed7b8c5d3f74976869122a8",
+    "game": {
+      "contract_id": "hulhe_fell_omen2_limit_v1",
+      "benchmark_opponent": "Fell Omen 2",
+      "name": "HULHE",
+      "open_spiel_game": "universal_poker",
+      "parameters": {
+        "betting": "limit",
+        "bettingAbstraction": "fcpa",
+        "blind": "50 100",
+        "raiseSize": "100 100 200 200",
+        "maxRaises": "3 4 4 4",
+        "firstPlayer": "1 2 2 2",
+        "numPlayers": 2,
+        "numRounds": 4,
+        "numSuits": 4,
+        "numRanks": 13,
+        "numHoleCards": 2,
+        "numBoardCards": "0 3 1 1"
+      },
+      "actions": {
+        "0": "fold",
+        "1": "check/call",
+        "2": "bet/raise"
+      },
+      "action_abstraction": "none; complete fixed-limit action set",
+      "small_blind_player": 0,
+      "big_blind_player": 1,
+      "bets_per_round": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "preflop_big_blind_counts_as_bet": true,
+      "stack_model": "nonbinding bankroll; independent hands",
+      "payoff_unit": "chips",
+      "small_bet_chips": 100,
+      "big_bet_chips": 200,
+      "max_commitment_chips": 2400,
+      "rake": 0
+    },
+    "runtime": {
+      "python": "3.11.2",
+      "torch": "2.7.0+cpu",
+      "numpy": "1.26.4",
+      "open_spiel": "1.6.3",
+      "ray": "2.51.2"
+    }
+  },
+  "source_record": {
+    "label": "P14",
+    "smoke": false,
+    "active_seconds": 50604.952344151985,
+    "target_active_seconds": 50400.0,
+    "ucv_active_seconds": 29871.336785877993,
+    "iteration": 184,
+    "ucv_nodes": 60288353,
+    "ucv_trajectories": 3680000,
+    "export_seconds": 365.47813174399926,
+    "policy_validation": {
+      "split": "canonical_feature_blake2b_v1",
+      "validation_fraction": 0.05,
+      "training_groups": 7581200,
+      "validation_groups": 399096,
+      "validation_available": true,
+      "updates_completed": 20000,
+      "selected_update": 2500,
+      "validation_weighted_ce": 0.7298698922500858,
+      "validation_history": [
+        {
+          "update": 500,
+          "weighted_ce": 0.737232960241013
+        },
+        {
+          "update": 1000,
+          "weighted_ce": 0.7332415586605389
+        },
+        {
+          "update": 2500,
+          "weighted_ce": 0.7298698922500858
+        },
+        {
+          "update": 5000,
+          "weighted_ce": 0.7311266287438063
+        },
+        {
+          "update": 10000,
+          "weighted_ce": 0.7310802925565221
+        },
+        {
+          "update": 20000,
+          "weighted_ce": 0.7407476254381677
+        }
+      ],
+      "group_sampling": "objective_mass",
+      "policy_sampling_seed": [
+        20261115,
+        184
+      ]
+    },
+    "value_updates": 5888,
+    "public_policy_updates": 5888,
+    "rebel_sha256": "acc9f23c780eca6d265bb31459e4b1419b510c7a19f65c60409113cb60ce21a9",
+    "ucv_sha256": "f4332b3c1d2ff1ac6b82fcf235f5f7b512495622b3a5dbaa989e5ed161df2e03",
+    "recovery_manifest_sha256": "28efedabe0328c9b917fe0023f0d6cd4f3fabb8841da6f81839af0d1221aeff9"
+  },
+  "source_verification": {
+    "verified": true,
+    "label": "P14",
+    "full_joint_state": true,
+    "all_shard_hashes_verified": true,
+    "all_export_weights_exact": true,
+    "policy_predictions_exact": true,
+    "value_replay_roots": 2048,
+    "policy_replay_roots": 8192,
+    "active_seconds": 50604.952344151985
+  },
+  "file_count": 51,
+  "total_bytes": 30381051120,
+  "files": {
+    "training/P14.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P14.json",
+      "generation": "1796944878905039",
+      "bytes": 1553,
+      "sha256": "23437ed48f66699203f5555e26eb26a98a3e1a7b721903e259380cf63e98d3b3"
+    },
+    "training/P14.rebel.pt": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P14.rebel.pt",
+      "generation": "1796944876848712",
+      "bytes": 205151071,
+      "sha256": "acc9f23c780eca6d265bb31459e4b1419b510c7a19f65c60409113cb60ce21a9"
+    },
+    "training/P14.ucv.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P14.ucv.pkl",
+      "generation": "1796944874296116",
+      "bytes": 3123883,
+      "sha256": "f4332b3c1d2ff1ac6b82fcf235f5f7b512495622b3a5dbaa989e5ed161df2e03"
+    },
+    "training/P4.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P4.json",
+      "generation": "1796907488261931",
+      "bytes": 1540,
+      "sha256": "69c8b7b29597efc222814be86aac34e58926e9f834d0b7a105237392b8128d80"
+    },
+    "training/P4.rebel.pt": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P4.rebel.pt",
+      "generation": "1796907481223631",
+      "bytes": 205150985,
+      "sha256": "64cfac4ebe2b1cd36fc348b837fa1cd4f9b81f510ab455b6be6b13fb4b62a1d9"
+    },
+    "training/P4.ucv.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P4.ucv.pkl",
+      "generation": "1796907479162210",
+      "bytes": 3123887,
+      "sha256": "06665743811720898546e33c3df6710bf74a9394cf58e895793949856ebe7ad2"
+    },
+    "training/P8.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P8.json",
+      "generation": "1796922318111349",
+      "bytes": 1549,
+      "sha256": "6bbaac99114e9a003050049e4a5fc260682fb088aa1ed3cae5484fac8b030eae"
+    },
+    "training/P8.rebel.pt": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P8.rebel.pt",
+      "generation": "1796922316086602",
+      "bytes": 205150985,
+      "sha256": "117583fac6889d95185e3bf9526f9ce6f5e395449a33064d5183e9f6eb717afa"
+    },
+    "training/P8.ucv.pkl": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/P8.ucv.pkl",
+      "generation": "1796922313215009",
+      "bytes": 3123865,
+      "sha256": "2aa2d9abb6107b642a93d6072b17e8e9664eba791f696934a49b518a6c69a9fa"
+    },
+    "training/manifest.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/manifest.json",
+      "generation": "1796945440766740",
+      "bytes": 7009,
+      "sha256": "91055fd067ca1ae200bb7fc156d77e684d4e5877602fea2683e36d11e43cf8ac"
+    },
+    "training/recovery/P14/arrays/array_0000.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0000.npy",
+      "generation": "1796944726758703",
+      "bytes": 2624,
+      "sha256": "6ee12f718365a0577c7b3663d30ebfae4d570e34502f3c9f5fd8a4a9c84e18d9"
+    },
+    "training/recovery/P14/arrays/array_0001.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0001.npy",
+      "generation": "1796944872815597",
+      "bytes": 20016000128,
+      "sha256": "486bede40573b33a98365726bfc4d27cd624b5db12ecf921b21a88ba181fb352"
+    },
+    "training/recovery/P14/arrays/array_0002.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0002.npy",
+      "generation": "1796944729724962",
+      "bytes": 144000128,
+      "sha256": "92f526c30ca714a2f92089702bcd475ac8c62c3053ed32f1cc6024ec4d5b240d"
+    },
+    "training/recovery/P14/arrays/array_0003.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0003.npy",
+      "generation": "1796944728065458",
+      "bytes": 144000128,
+      "sha256": "52b43466975a1c0ca8e8684fbe15724e4c1613da7cdc4d1cbeeafaf741e15dab"
+    },
+    "training/recovery/P14/arrays/array_0004.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0004.npy",
+      "generation": "1796944727381906",
+      "bytes": 48000128,
+      "sha256": "58bbfee0f14bed8f5832dccdcdeeee1170834b6de56b09c83e430f761b9c8a77"
+    },
+    "training/recovery/P14/arrays/array_0005.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0005.npy",
+      "generation": "1796944735195816",
+      "bytes": 1210000128,
+      "sha256": "2bb179817d86b75d8a2420757cc141e6b5befd1d60a7b16970432dc0c6315cd4"
+    },
+    "training/recovery/P14/arrays/array_0006.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0006.npy",
+      "generation": "1796944726806727",
+      "bytes": 1000128,
+      "sha256": "ee135f6482181cc2dc2461bbd1d5c0cff50930c91ccdd0e7af3a0c9fcb722a47"
+    },
+    "training/recovery/P14/arrays/array_0007.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0007.npy",
+      "generation": "1796944735038179",
+      "bytes": 1210000128,
+      "sha256": "08cd4f671a7f30edb175a450f529f63e515e1108920afd9322979b8d42b82485"
+    },
+    "training/recovery/P14/arrays/array_0008.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0008.npy",
+      "generation": "1796944731726681",
+      "bytes": 834000128,
+      "sha256": "e444010decb018d17729dd8add6b26be853267a225fa199bc0bca9dd9a4af03c"
+    },
+    "training/recovery/P14/arrays/array_0009.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0009.npy",
+      "generation": "1796944726787039",
+      "bytes": 1500128,
+      "sha256": "c03e3d77d06f4ff2f6a70b589342e21f4ae766a35af654dbde93e6d0b9aae241"
+    },
+    "training/recovery/P14/arrays/array_0010.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0010.npy",
+      "generation": "1796944726803720",
+      "bytes": 500128,
+      "sha256": "67e911a91467c77567bb6124d8c5f361c37f44a417fc40d34e0c5bc3f40bbfa7"
+    },
+    "training/recovery/P14/arrays/array_0011.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0011.npy",
+      "generation": "1796944726817107",
+      "bytes": 500128,
+      "sha256": "5c3b4e54d1a700bfd3762b74e788fd5c43dd73bab67925c19e46e26695bb14e8"
+    },
+    "training/recovery/P14/arrays/array_0012.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0012.npy",
+      "generation": "1796944726815106",
+      "bytes": 2000128,
+      "sha256": "3837399bc5e55c9b73c128c2599b6e512b69385e495d3c229f8804238ed888c5"
+    },
+    "training/recovery/P14/arrays/array_0013.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0013.npy",
+      "generation": "1796944737025811",
+      "bytes": 1210000128,
+      "sha256": "fa1c3d3afdcd9d386f7d39e4ed9bdd82ecede0b3939ea9471a3ff29b5669d9ba"
+    },
+    "training/recovery/P14/arrays/array_0014.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0014.npy",
+      "generation": "1796944726802896",
+      "bytes": 1000128,
+      "sha256": "e5e09dd65463aed629300fe5929e98c4bcdc47bffe29840c8eb1ba54396698db"
+    },
+    "training/recovery/P14/arrays/array_0015.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0015.npy",
+      "generation": "1796944734883450",
+      "bytes": 1210000128,
+      "sha256": "d9d4851c61a92b1552d7677d430a08fe178b519537c987d76ba7b37f197e1773"
+    },
+    "training/recovery/P14/arrays/array_0016.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0016.npy",
+      "generation": "1796944733071294",
+      "bytes": 834000128,
+      "sha256": "bf596a1c84357147db960a9d399ecf3d0c600436709ddb18a94ac39402c5a2e3"
+    },
+    "training/recovery/P14/arrays/array_0017.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0017.npy",
+      "generation": "1796944726800140",
+      "bytes": 1500128,
+      "sha256": "bbf8e0603f85c28ee9e367879e1cb1eb4dec5b5f618e204060302f28688798df"
+    },
+    "training/recovery/P14/arrays/array_0018.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0018.npy",
+      "generation": "1796944726798311",
+      "bytes": 500128,
+      "sha256": "52fa484dfac33039c7843e14ee2145b8b8bf7a68b3d8b3bdd3cb7f0946de7b1c"
+    },
+    "training/recovery/P14/arrays/array_0019.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0019.npy",
+      "generation": "1796944726785256",
+      "bytes": 500128,
+      "sha256": "baa227ae6a8db016273af34ba9b443c426b21aa3802a194122a54c2dfdb8706f"
+    },
+    "training/recovery/P14/arrays/array_0020.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0020.npy",
+      "generation": "1796944726883588",
+      "bytes": 2000128,
+      "sha256": "d773b12ef4e6b46beb3a9909949efb82cada2803dce42e63442ca73a206da7f8"
+    },
+    "training/recovery/P14/arrays/array_0021.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0021.npy",
+      "generation": "1796944741620180",
+      "bytes": 1692000128,
+      "sha256": "ecfa125d8b6e6da1606e32e327fe0592f916666e8f709f5e4a9e059cc2703438"
+    },
+    "training/recovery/P14/arrays/array_0022.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0022.npy",
+      "generation": "1796944726923292",
+      "bytes": 4000128,
+      "sha256": "d0c5c7f38430f50bd9b9e75168098c78f0d9e764844ac29ae7647e7ba6f27178"
+    },
+    "training/recovery/P14/arrays/array_0023.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0023.npy",
+      "generation": "1796944726852639",
+      "bytes": 144,
+      "sha256": "3afed06dabc0d9764715404234454ed2e41c4e2dc175c1f257c5e76387176491"
+    },
+    "training/recovery/P14/arrays/array_0024.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0024.npy",
+      "generation": "1796944726868367",
+      "bytes": 144,
+      "sha256": "c49716bf05ffb10ff38542800c9dd3e47437d8e226bd45dd128de73e7fc5c098"
+    },
+    "training/recovery/P14/arrays/array_0025.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0025.npy",
+      "generation": "1796944726783811",
+      "bytes": 144,
+      "sha256": "c49716bf05ffb10ff38542800c9dd3e47437d8e226bd45dd128de73e7fc5c098"
+    },
+    "training/recovery/P14/arrays/array_0026.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0026.npy",
+      "generation": "1796944726775137",
+      "bytes": 144,
+      "sha256": "3afed06dabc0d9764715404234454ed2e41c4e2dc175c1f257c5e76387176491"
+    },
+    "training/recovery/P14/arrays/array_0027.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0027.npy",
+      "generation": "1796944726762149",
+      "bytes": 2624,
+      "sha256": "128ca8ac28b585c0c7defc14d2ebc1411e173671da6a16938c39658375b88ea6"
+    },
+    "training/recovery/P14/arrays/array_0028.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0028.npy",
+      "generation": "1796944726776242",
+      "bytes": 2624,
+      "sha256": "c3c40921827df89f5bcfed001d6c82470113d5a6cbbf1a7d2ff814682b0d1d44"
+    },
+    "training/recovery/P14/arrays/array_0029.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0029.npy",
+      "generation": "1796944726758512",
+      "bytes": 2624,
+      "sha256": "908efb0005d3ae72c26ae569b791b61905af33f2a093a464d29b6287d7b66e1f"
+    },
+    "training/recovery/P14/arrays/array_0030.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0030.npy",
+      "generation": "1796944726759279",
+      "bytes": 2624,
+      "sha256": "58e9a4284f6f558612f5684770452a3d4e4ae762735307106babbf7cee1c5850"
+    },
+    "training/recovery/P14/arrays/array_0031.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0031.npy",
+      "generation": "1796944726770243",
+      "bytes": 2624,
+      "sha256": "92dfbdf7663b0c686b7ed4db19224e54edd98124cb1db190b4ad2a16e06dae61"
+    },
+    "training/recovery/P14/arrays/array_0032.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0032.npy",
+      "generation": "1796944726776531",
+      "bytes": 2624,
+      "sha256": "5d1b9026e2496aa442dcbaf1840b6274ec38ec7f3ec6c927bb7ec93d9e414944"
+    },
+    "training/recovery/P14/arrays/array_0033.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0033.npy",
+      "generation": "1796944726761694",
+      "bytes": 2624,
+      "sha256": "92749a3f948f4687635ee6eb5d40fcdac07363cd64380303c204b6557a80149e"
+    },
+    "training/recovery/P14/arrays/array_0034.npy": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/arrays/array_0034.npy",
+      "generation": "1796944726759286",
+      "bytes": 2624,
+      "sha256": "3d75bf170af1d1c995b9eaffbbbf4c9a6c77878a823b485ff916ea3b506e8b20"
+    },
+    "training/recovery/P14/manifest.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/manifest.json",
+      "generation": "1796945440743756",
+      "bytes": 8528,
+      "sha256": "28efedabe0328c9b917fe0023f0d6cd4f3fabb8841da6f81839af0d1221aeff9"
+    },
+    "training/recovery/P14/metadata.pt": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/recovery/P14/metadata.pt",
+      "generation": "1796944741556953",
+      "bytes": 1188685479,
+      "sha256": "4c330d5e79ab2b142b0a07a75ff4ce1b973d29b63c1d3d00a4a5c03539991079"
+    },
+    "training/verify-P14.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/verify-P14.json",
+      "generation": "1796945440758716",
+      "bytes": 279,
+      "sha256": "7d3c4abba78196db42e6daed529655f86eb68701ca12d4ac652d425c777d97fb"
+    },
+    "training/verify-P4.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/verify-P4.json",
+      "generation": "1796907990994747",
+      "bytes": 275,
+      "sha256": "91d818ddc53421cecb0fea40fb66ab98cecc989549f3acd57b2f43a88009cee8"
+    },
+    "training/verify-P8.json": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training/verify-P8.json",
+      "generation": "1796922483130243",
+      "bytes": 275,
+      "sha256": "f449d910f9f7c8085ac62934594b2f9abe1a0b21a6d82a802a80e532e23499b7"
+    },
+    "training_source.tar.gz": {
+      "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-rebel32-20261210-083314/training_source.tar.gz",
+      "generation": "1796891702661767",
+      "bytes": 492949,
+      "sha256": "12a33af04904eadc23cb38925e87e8ca7c354243d07792d1fd504a80802c38e9"
+    }
+  },
+  "verification_note": "Small JSON bytes matched the source GCS object MD5 and size on 2026-12-12. All recovery shard names and sizes match the pinned complete manifest. Large-file SHA256 values come from the original verified manifest and publication records; the new cloud worker must verify downloaded bytes before deserialization. No large model or replay files downloaded locally."
+}

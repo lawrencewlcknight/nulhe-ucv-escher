@@ -1,11 +1,15 @@
 """One resumable stage of joint Wide Precision and ReBeL training."""
 import argparse
+import ast
 from copy import deepcopy
+import hashlib
 import json
 import multiprocessing as mp
 from pathlib import Path
 import platform
+import tarfile
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -25,6 +29,81 @@ from .training_state import (build_training_state, restore_training_state,
 STATE_TYPE = 'hulhe_wide_precision_rebel32_full_state_v1'
 POLICY_TYPE = 'hulhe_rebel_public_policy_v1'
 _WORKER = None
+ORIGINAL_SOURCE_SHA256 = '12a33af04904eadc23cb38925e87e8ca7c354243d07792d1fd504a80802c38e9'
+ORIGINAL_SOURCE_FINGERPRINT = '865bc5fe42ac98fddf56fa4fb09d7b3f7c0803d4fed7b8c5d3f74976869122a8'
+ORIGINAL_P14_RECOVERY_SHA256 = '28efedabe0328c9b917fe0023f0d6cd4f3fabb8841da6f81839af0d1221aeff9'
+_SOURCE_PACKAGES = ('hulhe_escher', 'unbiased_escher', 'adaptive_escher', 'vr_deep_cfr')
+# Reviewed operational changes only. Every original learning implementation is
+# checked byte-for-byte; the unchanged training functions below are AST-checked
+# because this file also contains the explicit migration and verification fix.
+_OPERATIONAL_SOURCE_CHANGES = {'hulhe_escher/cloud_worker.py', 'hulhe_escher/storage_transfer.py'}
+_TRAINING_FUNCTIONS = ('make_learner', 'search_config', '_initialise_collector', '_episode',
+                       'collect_cycle', 'run_cycle', 'initial_pbs', 'save_playable', 'load_playable')
+
+
+def audit_original_resume_source(archive):
+    """Permit only the reviewed operational migration of the original run."""
+    archive = Path(archive)
+    if sha256_file(archive) != ORIGINAL_SOURCE_SHA256:
+        raise ValueError('Resume requires the pinned original training source archive')
+    repository = Path(__file__).resolve().parents[1]
+    sources = {}
+    with tarfile.open(archive, 'r:gz') as bundle:
+        for member in bundle.getmembers():
+            name = member.name.removeprefix('./')
+            path = Path(name)
+            if (not path.parts or path.parts[0] not in _SOURCE_PACKAGES
+                    or path.suffix not in ('.py', '.json')):
+                continue
+            if not member.isfile() or path.is_absolute() or '..' in path.parts or name in sources:
+                raise ValueError('Invalid original source archive member')
+            sources[name] = bundle.extractfile(member).read()
+    digest = hashlib.sha256()
+    for package in _SOURCE_PACKAGES:
+        for name in sorted(name for name in sources if name.startswith(package+'/')):
+            digest.update(name.encode())
+            digest.update(sources[name])
+    if digest.hexdigest() != ORIGINAL_SOURCE_FINGERPRINT:
+        raise ValueError('Original source archive fingerprint differs from the pinned run')
+    for name, original in sources.items():
+        if name in _OPERATIONAL_SOURCE_CHANGES:
+            continue
+        current = repository/name
+        if not current.is_file() or current.is_symlink():
+            raise ValueError(f'Original training source is missing or linked: {name}')
+        if name == 'hulhe_escher/rebel32_training.py':
+            def functions(source):
+                return {node.name: ast.dump(node, include_attributes=False)
+                        for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
+            before, after = functions(original), functions(current.read_bytes())
+            if any(before.get(key) != after.get(key) for key in _TRAINING_FUNCTIONS):
+                raise ValueError('Original joint-training algorithm functions changed')
+        elif original != current.read_bytes():
+            raise ValueError(f'Original training source changed: {name}')
+    return dict(original_source_sha256=ORIGINAL_SOURCE_SHA256,
+                original_source_fingerprint=ORIGINAL_SOURCE_FINGERPRINT,
+                checked_original_files=len(sources), learning_functions_unchanged=True)
+
+
+def resume_contract(root, current, resume_source_archive=None):
+    """Read an exact contract, or explicitly validate the one pinned P14 import."""
+    saved = json.loads((root/'manifest.json').read_text())
+    if saved == current:
+        return saved
+    if resume_source_archive is None:
+        raise ValueError('Training manifest differs from the exact continuation contract')
+    expected = deepcopy(current)
+    expected['source_fingerprint'] = ORIGINAL_SOURCE_FINGERPRINT
+    if saved != expected:
+        raise ValueError('P14 migration requires the original runtime, game and complete training contract')
+    pointer = json.loads((root/'latest.json').read_text())
+    if (pointer.get('label') != 'P14' or pointer.get('state') != 'recovery/P14'
+            or pointer.get('recovery_manifest_sha256') != ORIGINAL_P14_RECOVERY_SHA256):
+        raise ValueError('Source migration is restricted to the pinned original P14 full state')
+    if sha256_file(root/'recovery/P14/manifest.json') != ORIGINAL_P14_RECOVERY_SHA256:
+        raise ValueError('Original P14 recovery manifest checksum differs')
+    audit_original_resume_source(resume_source_archive)
+    return saved
 
 
 def make_learner(config, seed):
@@ -137,6 +216,12 @@ def restore_bundle(root, manifest):
     return solver, learner, rng, float(payload['active_seconds']), list(payload['completed_labels'])
 
 
+def _assert_exact_finite_weights(restored, exported):
+    if not torch.isfinite(restored).all() or not torch.isfinite(exported).all():
+        raise ValueError('Restored/exported model weights must be finite')
+    torch.testing.assert_close(restored, exported, rtol=0, atol=0)
+
+
 def initial_pbs():
     state = SearchGame().new_initial_state()
     for card in (0, 1, 2, 3):
@@ -162,7 +247,7 @@ def load_playable(path, game=None):
     return ReBeLPolicy(models, prior)
 
 
-def stage(root, label, *, workers=8, threads=8, smoke=False):
+def stage(root, label, *, workers=8, threads=8, smoke=False, resume_source_archive=None):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     if label not in [f'P{h}' for h in CHECKPOINT_HOURS]:
@@ -170,11 +255,13 @@ def stage(root, label, *, workers=8, threads=8, smoke=False):
     manifest = contract(smoke, workers, threads)
     torch.set_num_threads(threads)
     manifest_path = root/'manifest.json'
+    previous_manifest = manifest
     if manifest_path.exists():
-        if json.loads(manifest_path.read_text()) != manifest:
-            raise ValueError('Training manifest differs from the exact continuation contract')
-        solver, learner, rng, active, completed = restore_bundle(root, manifest)
+        previous_manifest = resume_contract(root, manifest, resume_source_archive)
+        solver, learner, rng, active, completed = restore_bundle(root, previous_manifest)
     else:
+        if resume_source_archive is not None:
+            raise ValueError('Pinned P14 continuation requires an existing full training state')
         if any(root.iterdir()):
             raise ValueError('Fresh joint training requires an empty directory')
         write_json(manifest_path, manifest)
@@ -226,6 +313,16 @@ def stage(root, label, *, workers=8, threads=8, smoke=False):
                       ucv_sha256=sha256_file(root/f'{label}.ucv.pkl'),
                       recovery_manifest_sha256=sha256_file(root/state/'manifest.json'))
         write_json(root/f'{label}.json', record)
+        # Publish the new contract only once the complete next state exists.
+        # Restoring the original P14 itself is read-only, including its manifest.
+        if previous_manifest != manifest:
+            write_json(root/'source-migration.json', dict(
+                from_source_fingerprint=previous_manifest['source_fingerprint'],
+                to_source_fingerprint=manifest['source_fingerprint'],
+                original_source_sha256=ORIGINAL_SOURCE_SHA256,
+                starting_checkpoint='P14', first_new_checkpoint=label,
+                full_state_restored=True, algorithm_changed=False))
+            write_json(manifest_path, manifest)
         write_json(root/'latest.json', dict(state=state, label=label, active_seconds=active,
                                           recovery_manifest_sha256=record['recovery_manifest_sha256']))
         return record
@@ -234,16 +331,22 @@ def stage(root, label, *, workers=8, threads=8, smoke=False):
             solver.close()
 
 
-def verify(root, label, *, workers=8, threads=8, smoke=False):
+def verify(root, label, *, workers=8, threads=8, smoke=False, resume_source_archive=None):
     """Fresh-process restoration of every base/public optimizer, replay and RNG."""
     root = Path(root).resolve()
     manifest = contract(smoke, workers, threads)
     torch.set_num_threads(threads)
-    solver, learner, rng, active, completed = restore_bundle(root, manifest)
+    solver = None
+    report = dict(verified=False, label=label, phase='contract')
     try:
+        restored_manifest = resume_contract(root, manifest, resume_source_archive)
+        report['phase'] = 'full_state_restore'
+        solver, learner, rng, active, completed = restore_bundle(root, restored_manifest)
+        report['phase'] = 'progress'
         record = json.loads((root/f'{label}.json').read_text())
         if completed[-1] != label or active != record['active_seconds']:
             raise ValueError('Restored checkpoint progress differs')
+        report['phase'] = 'playable_checksums'
         for suffix, key in [('rebel.pt', 'rebel_sha256'), ('ucv.pkl', 'ucv_sha256')]:
             if sha256_file(root/f'{label}.{suffix}') != record[key]:
                 raise ValueError('Playable checkpoint checksum mismatch')
@@ -251,25 +354,46 @@ def verify(root, label, *, workers=8, threads=8, smoke=False):
         restored = learner.frozen_models().state_dict()
         for name in ('value_model', 'policy_model'):
             for key, value in restored[name].items():
-                torch.testing.assert_close(value, exported['models'][name][key], rtol=0, atol=0)
+                report['phase'] = f'public_weights:{name}:{key}'
+                _assert_exact_finite_weights(value, exported['models'][name][key])
         prior = FrozenUCVPrior.from_solver(solver)
-        for a, b in zip(prior.state_dict()['models'], exported['prior']['models'], strict=True):
+        for player, (a, b) in enumerate(zip(prior.state_dict()['models'], exported['prior']['models'], strict=True)):
             for key, value in a.items():
-                torch.testing.assert_close(value, b[key], rtol=0, atol=0)
+                report['phase'] = f'prior_weights:{player}:{key}'
+                _assert_exact_finite_weights(value, b[key])
         native = LoadedHULHEPolicy(load_hulhe_game(), root/f'{label}.ucv.pkl')
         for key, value in solver.ave_policy_trainer.model.state_dict().items():
-            torch.testing.assert_close(value, native.model.state_dict()[key], rtol=0, atol=0)
+            report['phase'] = f'average_policy_weights:{key}'
+            _assert_exact_finite_weights(value, native.model.state_dict()[key])
+        report['phase'] = 'policy_predictions'
         pbs = initial_pbs()
         expected = learner.policy(pbs, prior(pbs))
         actual = FrozenRebelModels.from_state_dict(exported['models']).policy(
             pbs, FrozenUCVPrior.from_state_dict(exported['prior'])(pbs))
+        report['prediction_diagnostics'] = dict(
+            expected_finite=bool(np.isfinite(expected).all()),
+            actual_finite=bool(np.isfinite(actual).all()),
+            expected_shape=list(expected.shape), actual_shape=list(actual.shape),
+            torch_threads=torch.get_num_threads(),
+            maximum_absolute_error=(float(np.max(np.abs(expected-actual)))
+                                    if (expected.shape == actual.shape and np.isfinite(expected).all()
+                                        and np.isfinite(actual).all()) else None))
+        if not np.isfinite(expected).all() or not np.isfinite(actual).all():
+            raise ValueError('Restored/exported policy predictions must be finite')
         np.testing.assert_array_equal(expected, actual)
-        report = dict(verified=True, label=label, full_joint_state=True,
+        report.update(verified=True, phase='complete', full_joint_state=True,
                       all_shard_hashes_verified=True, all_export_weights_exact=True,
                       policy_predictions_exact=True, value_replay_roots=len(learner.value_replay),
                       policy_replay_roots=len(learner.policy_replay), active_seconds=active)
+        if restored_manifest != manifest:
+            report['source_migration_checked'] = True
+            report['original_source_fingerprint'] = restored_manifest['source_fingerprint']
         write_json(root/f'verify-{label}.json', report)
         return report
+    except Exception as exc:
+        report.update(error_type=type(exc).__name__, reason=str(exc), traceback=traceback.format_exc())
+        write_json(root/f'verify-{label}.json', report)
+        raise
     finally:
         if hasattr(solver, 'close'):
             solver.close()
@@ -283,6 +407,8 @@ def main():
     p.add_argument('--threads', type=int, default=8)
     p.add_argument('--smoke', action='store_true')
     p.add_argument('--verify', action='store_true')
+    p.add_argument('--resume-source-archive', type=Path,
+                   help='Pinned original source archive, only for the original P14 import')
     args = vars(p.parse_args())
     checking = args.pop('verify')
     if min(args['workers'], args['threads']) < 1:
