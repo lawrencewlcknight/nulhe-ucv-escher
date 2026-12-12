@@ -21,6 +21,7 @@ from .game import load_hulhe_game
 from .position_investigation.common import visible_position
 from .river_resolving import BlueprintTables
 from .river_resolving_core import (RiverCards, UnsupportedRange, counterfactual_values,
+                                   compatible_joint_distribution,
                                    regret_policy, river_tree, terminal_value)
 from .strategic_audit.library import build_state, canonical_board, digest
 from .train import write_json
@@ -213,20 +214,21 @@ def prepare_root(public, tables, *, epsilon=0., likelihood_floors=(0., 0.), chec
 
 def profile_diagnostics(cards, root, strategy, reach, check=lambda: None):
     """Independent best-response recursion; integrate hidden hands before max."""
-    mass = float(reach[0] @ cards.compatible_mass(reach[1]))
-    if not np.isfinite(mass) or mass <= 1e-14:
-        raise UnsupportedRange('Empty compatible joint range')
+    reach, marginal, log_mass = compatible_joint_distribution(cards, reach)
     values, responses = [], []
     for player in (0, 1):
-        values.append(float(reach[player] @ counterfactual_values(
-            cards, root, strategy, player, reach[1-player], check=check)) / mass)
-        responses.append(float(reach[player] @ counterfactual_values(
-            cards, root, strategy, player, reach[1-player], best_response=True, check=check)) / mass)
+        denominator = cards.compatible_mass(reach[1-player])
+        for destination, best_response in ((values, False), (responses, True)):
+            cfv = counterfactual_values(cards, root, strategy, player, reach[1-player],
+                                        best_response=best_response, check=check)
+            conditional = np.divide(cfv, denominator, out=np.zeros_like(cfv), where=denominator > 0)
+            destination.append(float(marginal[player] @ conditional))
     gap = sum(responses) - sum(values)
     if not np.isfinite(values + responses).all() or gap < -1e-8 or abs(sum(values)) > 1e-8:
         raise ArithmeticError('Invalid zero-sum profile assessment')
     return dict(values_bb=values, best_response_values_bb=responses,
-                nash_conv_bb=max(0., float(gap)), compatible_joint_mass=mass)
+                nash_conv_bb=max(0., float(gap)), compatible_joint_mass=float(np.exp(log_mass)),
+                compatible_joint_log_mass=log_mass)
 
 
 def solve_teacher(cards, root, nodes, reach, iterations, *, average_delay=16, check=lambda: None):
@@ -296,24 +298,27 @@ def solve_teacher(cards, root, nodes, reach, iterations, *, average_delay=16, ch
 
 def profile_samples(cards, root, strategies, root_reach, check=lambda: None):
     """Targets and descendant beliefs from the same exported complete profile."""
-    root_mass = float(root_reach[0] @ cards.compatible_mass(root_reach[1]))
-    if root_mass <= 1e-14:
-        raise UnsupportedRange('No compatible root hands')
+    root_reach, _, root_log_mass = compatible_joint_distribution(cards, root_reach)
     samples, unreachable = [], []
     def visit(node, reach):
         check()
         if node.terminal:
             return
-        joint = float(reach[0] @ cards.compatible_mass(reach[1]))
-        if joint <= 1e-300 or np.any(reach.sum(1) <= 0):
+        try:
+            normalized, _, conditional_log_joint = compatible_joint_distribution(cards, reach)
+        except UnsupportedRange:
             unreachable.append(node.path)
             return
-        normalized = reach / reach.sum(1, keepdims=True)
+        # Keep absolute node reach for the sample weight; factor normalisation
+        # is only for conditioning. Log products avoid an arbitrary cutoff on
+        # positive but rare public branches (also on platforms where longdouble
+        # has the same range as float64).
+        log_joint = conditional_log_joint + np.log(reach.sum(1)).sum()
         values = []
         for player in (0, 1):
-            denominator = np.maximum(cards.compatible_mass(normalized[1-player]), 0.)
+            denominator = cards.compatible_mass(normalized[1-player])
             cfv = counterfactual_values(cards, node, strategies, player, normalized[1-player], check=check)
-            values.append(np.divide(cfv, denominator, out=np.zeros_like(cfv), where=denominator > 1e-14))
+            values.append(np.divide(cfv, denominator, out=np.zeros_like(cfv), where=denominator > 0))
         # This scale is public and invariant across the two teachers. Maximum
         # legal payoff is conservative and avoids division by tiny pot values.
         def maximum_payoff(n):
@@ -322,7 +327,7 @@ def profile_samples(cards, root, strategies, root_reach, check=lambda: None):
             return max(maximum_payoff(c) for c in n.children.values())
         samples.append(dict(path=node.path, actor=node.actor, legal=node.legal,
                             reach=normalized, policy=strategies[node.path].copy(),
-                            values=np.asarray(values), node_probability=joint/root_mass,
+                            values=np.asarray(values), node_probability=float(np.exp(log_joint-root_log_mass)),
                             pot_scale_bb=max(1., float(maximum_payoff(node)))))
         for action, child in node.children.items():
             descendant = reach.copy()
@@ -330,6 +335,52 @@ def profile_samples(cards, root, strategies, root_reach, check=lambda: None):
             visit(child, descendant)
     visit(root, np.asarray(root_reach, dtype=float))
     return samples, unreachable
+
+
+def rebuild_profile_samples(result, check=lambda: None):
+    """Recreate descendants from saved profiles without solving or selecting.
+
+    The original root, split, reaches and complete strategies are retained.
+    Invalid roots/profiles fail the repair instead of silently dropping data.
+    """
+    if result.get('diagnostics', {}).get('status') != 'COMPLETE':
+        raise ValueError('Only a complete saved teacher root can be repaired')
+    cards = RiverCards(result['public']['board'])
+    root, nodes = river_tree(result['public'])
+    if not np.array_equal(result['hands'], cards.hands):
+        raise ValueError('Saved hand enumeration differs from the public board')
+    compatible_joint_distribution(cards, result['root_reach'])
+    expected = {path for path, node in nodes.items() if not node.terminal}
+    rebuilt, unreachable, changes = {}, {}, {}
+    for arm, key in (('control', 'blueprint'), ('candidate', 'teacher')):
+        profile = result[key]
+        if set(profile) != expected:
+            raise ValueError(f'{arm}: saved profile does not cover the native tree')
+        for path in expected:
+            check()
+            probability = np.asarray(profile[path])
+            legal = nodes[path].legal
+            if (probability.shape != (len(cards.hands), 3)
+                    or not np.isfinite(probability).all() or (probability < 0).any()
+                    or not np.allclose(probability.sum(1), 1., rtol=0., atol=1e-5)
+                    or np.any(probability[:, list(set(range(3))-set(legal))] != 0)):
+                raise ValueError(f'{arm}: invalid saved policy at path {path}')
+        rebuilt[arm], unreachable[arm] = profile_samples(
+            cards, root, profile, result['root_reach'], check)
+        for sample in rebuilt[arm]:
+            compatible_joint_distribution(cards, sample['reach'])
+            if not np.isfinite(sample['values']).all():
+                raise FloatingPointError(f'{arm}: nonfinite values at path {sample["path"]}')
+        before = {tuple(s['path']) for s in result['samples'][arm]}
+        after = {tuple(s['path']) for s in rebuilt[arm]}
+        changes[arm] = dict(before_samples=len(before), after_samples=len(after),
+                            removed_paths=sorted(before-after), added_paths=sorted(after-before))
+    repaired = dict(result)
+    repaired['samples'] = rebuilt
+    repaired['diagnostics'] = dict(result['diagnostics'], unreachable_paths=unreachable,
+                                   sample_support_repair=dict(version=1, arms=changes,
+                                       source_profiles_retained=True, teacher_resolved=False))
+    return repaired
 
 
 def build_root(row, policy, settings, deadline):

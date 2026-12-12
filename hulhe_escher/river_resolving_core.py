@@ -15,6 +15,47 @@ class UnsupportedRange(ValueError):
     """A zero/tiny counterfactual range cannot be certified numerically."""
 
 
+def normalised_factor_reach(reach):
+    """Normalise each factor without dependence on its arbitrary scale."""
+    reach = np.asarray(reach, dtype=np.float64)
+    if (reach.ndim != 2 or reach.shape[0] != 2 or reach.shape[1] == 0
+            or not np.isfinite(reach).all() or (reach < 0).any()):
+        raise ValueError('Finite nonnegative two-player factor reaches required')
+    scale = reach.max(1, keepdims=True)
+    if (scale <= 0).any():
+        raise UnsupportedRange('Empty factor range')
+    scaled = reach / scale
+    return scaled / scaled.sum(1, keepdims=True)
+
+
+def compatible_joint_distribution(cards, reach):
+    """Return normalised factors, blocker-conditioned marginals and log mass.
+
+    Support means a positive compatible pair, not a probability exceeding a
+    cutoff. A log-domain fallback retains support when joint products underflow;
+    arbitrary independent scaling of the input factors cancels.
+    """
+    reach = normalised_factor_reach(reach)
+    if reach.shape[1] != len(cards.hands):
+        raise ValueError('Factor reaches must match the public hand enumeration')
+    compatible = np.stack([cards.compatible_mass(reach[1-p]) for p in (0, 1)])
+    if not np.isfinite(compatible).all() or (compatible < 0).any():
+        raise FloatingPointError('Invalid compatible hand-pair mass')
+    supported = (reach > 0) & (compatible > 0)
+    if not supported.any(1).all():
+        raise UnsupportedRange('No compatible hand-pair mass')
+    weights = reach * compatible
+    mass = weights.sum(1, keepdims=True)
+    if (mass >= np.finfo(float).tiny).all():
+        return reach, weights / mass, float(np.log(mass[0, 0]))
+    log_weights = np.full_like(reach, -np.inf)
+    log_weights[supported] = np.log(reach[supported]) + np.log(compatible[supported])
+    largest = log_weights.max(1, keepdims=True)
+    scaled = np.exp(log_weights-largest)
+    total = scaled.sum(1, keepdims=True)
+    return reach, scaled / total, float((largest + np.log(total))[0, 0])
+
+
 class RiverCards:
     """Exact O(number of hands) payoff products with card removal and ties.
 
@@ -42,7 +83,35 @@ class RiverCards:
         weight=np.asarray(weight,dtype=float)
         cards=np.bincount(self.hands.ravel(),weights=np.repeat(weight,2),minlength=52)
         # Same hand is excluded twice by the two card sums: add it back once.
-        return weight.sum()-cards[self.hands].sum(1)+weight
+        total=weight.sum()
+        result=total-cards[self.hands].sum(1)+weight
+        # The subtraction can invent positive support (or erase real tiny
+        # support). This is a numerical uncertainty bound, NEVER a discard
+        # threshold: uncertain rows are summed directly over compatible hands.
+        uncertain=np.flatnonzero(result <= self._cancellation_bound(weight))
+        if len(uncertain):
+            result[uncertain]=self._direct_products(weight,uncertain)
+        return result
+
+    @staticmethod
+    def _cancellation_bound(weight):
+        return (2*len(weight)+8)*np.finfo(np.float64).eps*np.abs(weight).sum()
+
+    def _direct_products(self,weight,rows,*,showdown=False):
+        """Rare non-cancelling fallback, bounded to small temporary matrices."""
+        positive=np.flatnonzero(weight != 0)
+        result=np.zeros(len(rows),dtype=float)
+        if not len(positive):return result
+        other=self.hands[positive]
+        for start in range(0,len(rows),64):
+            selected=rows[start:start+64]
+            own=self.hands[selected]
+            compatible=~((own[:,None,:,None]==other[None,:,None,:]).any(axis=(2,3)))
+            factors=compatible.astype(float)
+            if showdown:
+                factors*=np.sign(self.ranks[selected,None]-self.ranks[None,positive])
+            result[start:start+64]=(factors*weight[positive]).sum(1)
+        return result
 
     def showdown(self,weight):
         """sum_j compatible(i,j) * sign(rank_i-rank_j) * weight_j."""
@@ -52,7 +121,13 @@ class RiverCards:
         blocked=np.c_[np.zeros(len(self.block_ids)),np.cumsum(weight[self.block_ids],axis=1)]
         contribution=(blocked[self.block_rows,self.block_lo]+blocked[self.block_rows,self.block_hi]-blocked[:,-1,None])
         # The twice-subtracted identical hand has zero showdown payoff.
-        return value-np.bincount(self.block_ids.ravel(),weights=contribution.ravel(),minlength=len(weight))
+        result=value-np.bincount(self.block_ids.ravel(),weights=contribution.ravel(),minlength=len(weight))
+        # Conditional values divide this numerator by compatible mass. Direct
+        # integration avoids magnifying O(epsilon) cancellation into enormous
+        # values for a genuinely tiny supported opponent range.
+        uncertain=np.flatnonzero(self.compatible_mass(weight) <= self._cancellation_bound(weight))
+        if len(uncertain):result[uncertain]=self._direct_products(weight,uncertain,showdown=True)
+        return result
 
 
 @dataclass

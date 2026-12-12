@@ -10,7 +10,7 @@ from scipy.optimize import linprog
 from hulhe_escher.evaluate import AlwaysCallPolicy
 from hulhe_escher.river_learning_data import (EfficientBlueprintTables, build_root, data_settings,
     load_root, make_panel, prepare_root, profile_diagnostics, profile_samples, root_reaches,
-    solve_teacher, split_for_family)
+    solve_teacher, split_for_family, rebuild_profile_samples)
 from hulhe_escher.river_resolving_core import Node, RiverCards, UnsupportedRange
 from hulhe_escher.strategic_audit.library import canonical_board
 
@@ -149,3 +149,27 @@ def test_full_hand_smoke_builds_teacher_and_records_failed_root(tmp_path, monkey
     path.write_bytes(pickle.dumps(failed))
     with pytest.raises(ValueError, match='Incomplete'):
         load_root(path)
+
+
+def test_saved_profile_repair_preserves_teachers_and_rejects_invalid_roots():
+    settings = data_settings({}, smoke=True)
+    row = dict(id='root-repair', family=list(canonical_board(PUBLIC['board'][:3])),
+               split='train', public=PUBLIC, exploration_epsilon=0., exploratory=False,
+               collection_mode='blueprint')
+    original = build_root(row, AlwaysCallPolicy(), settings, time.monotonic()+120)
+    assert original['diagnostics']['status'] == 'COMPLETE'
+    original_bytes = pickle.dumps(original)
+    repaired = rebuild_profile_samples(original)
+    assert pickle.dumps(original) == original_bytes
+    for key in ('public', 'root_reach', 'teacher', 'blueprint', 'hands', 'id', 'family', 'split'):
+        assert repaired[key] is original[key]
+    report = repaired['diagnostics']['sample_support_repair']
+    assert report['source_profiles_retained'] and not report['teacher_resolved']
+    assert all(not r['removed_paths'] and not r['added_paths'] for r in report['arms'].values())
+    bad = dict(original, root_reach=np.zeros_like(original['root_reach']))
+    with pytest.raises(UnsupportedRange):
+        rebuild_profile_samples(bad)
+    profile = {p: q.copy() for p, q in original['teacher'].items()}
+    profile[()][0] *= 2
+    with pytest.raises(ValueError, match='invalid saved policy'):
+        rebuild_profile_samples(dict(original, teacher=profile))

@@ -1,14 +1,17 @@
 """Frozen Wide P320 range-aware river learning, audit and paired strength test."""
 import argparse
 import json
+import math
 from pathlib import Path
 import time
+import traceback
 
 from .checkpointing import sha256_file
 from .fo2_setup import DEFAULT_ASSETS, verify_build, asset_manifest, bridge_fingerprint
 from .game import serialisable_game_definition
 from .river_learning_protocol import specification, POLICY_SHA256
 from .river_learning_data import make_dataset
+from .river_learning_repair import repair_dataset
 from .river_learning_training import fit_models
 from .river_learning_audit import audit
 from .river_learning_evaluate import evaluate
@@ -16,7 +19,7 @@ from .river_resolving_experiment import correctness_gate
 from .train import write_json
 
 
-def run(policy,output,*,assets=DEFAULT_ASSETS,smoke=False,workers=None):
+def run(policy,output,*,assets=DEFAULT_ASSETS,smoke=False,workers=None,resume_dataset=None,max_seconds=None):
     policy, output = Path(policy).resolve(),Path(output).resolve()
     output.mkdir(parents=True,exist_ok=False)
     spec = specification(smoke)
@@ -28,9 +31,17 @@ def run(policy,output,*,assets=DEFAULT_ASSETS,smoke=False,workers=None):
     if not smoke and digest!=POLICY_SHA256:
         raise ValueError('Experiment requires the pinned Wide P320 playable policy')
     spec['policy_sha256']=digest
-    started=time.monotonic(); deadline=started+spec['guards']['total_seconds']
+    budget=spec['guards']['total_seconds']
+    if max_seconds is not None:
+        if not math.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError('Positive finite experiment time budget required')
+        budget=min(budget,max_seconds)
+    started=time.monotonic(); deadline=started+budget
     report=dict(protocol=spec['protocol'],status='STARTING',smoke=smoke,stages={},
-        source_policy_sha256=digest,base_retrained=False,replay_downloaded=False)
+        source_policy_sha256=digest,base_retrained=False,replay_downloaded=False,
+        reused_teacher_dataset=resume_dataset is not None,
+        auxiliary_fits_restarted=resume_dataset is not None)
+    report['available_experiment_seconds']=budget
     write_json(output/'specification.json',spec)
     write_json(output/'game.json',serialisable_game_definition())
     def stage(name):
@@ -45,9 +56,12 @@ def run(policy,output,*,assets=DEFAULT_ASSETS,smoke=False,workers=None):
             write_json(output/'opponent.json',dict(build=verify_build(assets),
                 commit=asset_manifest()['commit'],bridge_fingerprint=bridge_fingerprint(),
                 free_fold='check',name='Fell Omen 2'))
-        stage('GENERATING_TARGETS')
+        stage('REPAIRING_SAVED_TARGETS' if resume_dataset is not None else 'GENERATING_TARGETS')
         tick=time.monotonic()
-        data=make_dataset(policy,output/'dataset',spec,spec['workers'],stop('data'),smoke)
+        if resume_dataset is None:
+            data=make_dataset(policy,output/'dataset',spec,spec['workers'],stop('data'),smoke)
+        else:
+            data=repair_dataset(resume_dataset,output/'dataset',spec,stop('data'))
         report['stages']['data']=dict(seconds=time.monotonic()-tick,status=data['status'])
         if data['status']!='COMPLETE':
             raise RuntimeError('Predeclared teacher panel incomplete; no fitting on a selected subset')
@@ -70,7 +84,8 @@ def run(policy,output,*,assets=DEFAULT_ASSETS,smoke=False,workers=None):
             raise RuntimeError('Confirmation incomplete or infeasible; diagnostics preserved')
         report['status']='SMOKE_COMPLETE' if smoke else 'COMPLETE'
     except BaseException as exc:
-        report.update(status='FAILED',reason=f'{type(exc).__name__}: {exc}')
+        report.update(failed_stage=report['status'], status='FAILED',
+                      reason=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc())
         raise
     finally:
         report.update(elapsed_seconds=time.monotonic()-started,source_preserved=sha256_file(policy)==digest)
@@ -87,6 +102,8 @@ def main(argv=None):
     parser.add_argument('--assets',default=str(DEFAULT_ASSETS))
     parser.add_argument('--workers',type=int)
     parser.add_argument('--smoke',action='store_true')
+    parser.add_argument('--resume-dataset',help='Immutable solved dataset; rebuild samples without new collection or solving')
+    parser.add_argument('--max-seconds',type=float,help='Remaining coordinator budget, capped by the original experiment guard')
     print(json.dumps(run(**vars(parser.parse_args(argv))),indent=2))
 
 

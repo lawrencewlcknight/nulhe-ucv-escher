@@ -1,5 +1,10 @@
 # Wide P320 range-aware river learning
 
+To recover the failed `hulhe-river-learn-p320-20261210-083250` run from its saved
+teacher profiles, use the [recovery experiment](WIDE_P320_RIVER_LEARNING_RESUME.md).
+It repairs numerical hand-compatibility handling, validates every regenerated
+sample, and reruns fitting and evaluation without repeating teacher generation.
+
 This experiment tests whether richer, full-range river supervision can improve
 an existing UCV-ESCHER policy. It freezes Wide P320 from
 `hulhe-wide-p248-plus72-20261205-194115` (iteration 9128). It downloads only the

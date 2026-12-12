@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import pickle
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -83,6 +84,63 @@ class RootStore:
         return cards
 
 
+def validate_samples(root, cards, arms=('control', 'candidate')):
+    """Check every supervised row before allocating fitting work.
+
+    This is a structural/numerical gate, not a policy-quality selection rule.
+    In particular it never replaces a root or assigns mass to impossible hands.
+    """
+    count = len(cards.hands)
+    checked = 0
+    for arm in arms:
+        samples = root['samples'][arm]
+        if not samples:
+            raise ValueError(f"Root {root['id']} has no supported {arm} samples")
+        for sample in samples:
+            try:
+                actor, legal = sample['actor'], tuple(sample['legal'])
+                if actor not in (0, 1) or not legal or len(set(legal)) != len(legal) or any(a not in (0, 1, 2) for a in legal):
+                    raise ValueError('Invalid actor or legal actions')
+                reach = np.asarray(sample['reach'])
+                if reach.shape != (2, count):
+                    raise ValueError('Invalid range shape')
+                marginal = joint_marginals(cards, reach)
+                if not np.isfinite(marginal).all() or not np.allclose(marginal.sum(1), 1):
+                    raise ValueError('Invalid compatible hand marginals')
+                target = np.asarray(sample['policy'])
+                illegal = list(set(range(3))-set(legal))
+                if (target.shape != (count, 3) or not np.isfinite(target).all()
+                        or (target < 0).any() or not np.allclose(target.sum(1), 1, atol=1e-5)
+                        or (illegal and np.any(np.abs(target[:, illegal]) > 1e-7))):
+                    raise ValueError('Invalid policy targets')
+                values = np.asarray(sample['values'])
+                if values.shape != (2, count) or not np.isfinite(values).all():
+                    raise ValueError('Invalid value targets')
+                scale = float(sample['pot_scale_bb'])
+                probability = float(sample['node_probability'])
+                if not np.isfinite(scale) or scale <= 0 or not np.isfinite(probability) or probability < 0:
+                    raise ValueError('Invalid public value scale or node probability')
+            except Exception as exc:
+                raise ValueError(f"Invalid target: root={root['id']} arm={arm} path={sample.get('path')}: {exc}") from exc
+            checked += 1
+    return checked
+
+
+def preflight_dataset(store, *, deadline=None, include_audit=False):
+    """Validate all relevant targets, without measuring losses or selecting rows."""
+    allowed = ('train', 'validation', 'audit', 'assessment') if include_audit else ('train', 'validation')
+    roots = samples = 0
+    for item in store.roots:
+        if item['split'] not in allowed:
+            continue
+        _check(deadline)
+        root = store.read(item, allowed=allowed)
+        samples += validate_samples(root, store.cards(root))
+        roots += 1
+    return dict(status='COMPLETE', roots=roots, samples=samples,
+                quality_selection=False, audit_structurally_checked=include_audit)
+
+
 def _loss(model, root, sample, cards, weight):
     context = torch.from_numpy(context_features(root['public'], sample['path'], sample['actor'],
                            sample['legal'], sample['reach'], root['hands']))
@@ -115,13 +173,15 @@ def _loss(model, root, sample, cards, weight):
     return policy_mse + weight*huber, metrics
 
 
-def evaluate_fit(model, store, roots, arm, settings, deadline=None):
+def evaluate_fit(model, store, roots, arm, settings, deadline=None, context=None):
     model.eval(); rows = []
     with torch.inference_mode():
         for item in roots:
             _check(deadline); root = store.read(item); cards = store.cards(root)
             values = []
             for sample in root['samples'][arm]:
+                if context is not None:
+                    context.update(stage='validation', root=root['id'], path=list(sample['path']))
                 _check(deadline)
                 _, metrics = _loss(model, root, sample, cards, settings['value_loss_weight'])
                 values.append(metrics)
@@ -164,12 +224,16 @@ def fit_models(dataset_dir, output, spec, deadline=None):
     dataset_hash = sha256_file(store.manifest_path)
     previous_threads = torch.get_num_threads(); torch.set_num_threads(int(settings['torch_threads']))
     start = time.monotonic(); entries = []
+    context = dict(stage='preflight')
     try:
+        preflight = preflight_dataset(store, deadline=deadline)
+        _write(output/'preflight.json', preflight)
         for seed in settings['fit_seeds']:
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(int(seed)); initial = RiverStudent().state_dict()
             initial = {k: v.clone() for k, v in initial.items()}
             for arm in ('control', 'candidate'):
+                context = dict(stage='initialisation', seed=int(seed), arm=arm)
                 _check(deadline); tick = time.monotonic()
                 with torch.random.fork_rng(devices=[]):
                     torch.manual_seed(int(seed)); model = RiverStudent()
@@ -184,6 +248,8 @@ def fit_models(dataset_dir, output, spec, deadline=None):
                         # A shared uniform draw preserves pairing even when zero
                         # reach causes the supported arm node counts to differ.
                         sample = samples[min(int(rng.random()*len(samples)), len(samples)-1)]
+                        context.update(stage='training', epoch=epoch, update=updates+1,
+                                       root=root['id'], path=list(sample['path']))
                         optimizer.zero_grad(set_to_none=True)
                         loss, _ = _loss(model, root, sample, cards, float(settings['value_loss_weight']))
                         if not torch.isfinite(loss): raise FloatingPointError('Nonfinite student loss')
@@ -191,7 +257,7 @@ def fit_models(dataset_dir, output, spec, deadline=None):
                         torch.nn.utils.clip_grad_norm_(model.parameters(), float(settings['gradient_clip']), error_if_nonfinite=True)
                         optimizer.step(); updates += 1
                     if epoch in budgets:
-                        score = evaluate_fit(model, store, validation, arm, settings, deadline)
+                        score = evaluate_fit(model, store, validation, arm, settings, deadline, context)
                         row = dict(epoch=epoch, updates=updates, **score); history.append(row)
                         if best is None or (row['policy_mse'], epoch) < (best['policy_mse'], best['epoch']):
                             best = row
@@ -208,6 +274,11 @@ def fit_models(dataset_dir, output, spec, deadline=None):
                                     selected_epoch=best['epoch'], validation=best, validation_history=history,
                                     initial_state_sha256=metadata['initial_state_sha256'], fitted_updates=updates,
                                     parameters=sum(p.numel() for p in model.parameters()), seconds=time.monotonic()-tick))
+    except BaseException as exc:
+        _write(output/'failure.json', dict(status='FAILED', context=context,
+            reason=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc(),
+            completed_models=entries))
+        raise
     finally:
         torch.set_num_threads(previous_threads)
     result = dict(schema=SCHEMA, source_sha256=source, dataset_sha256=dataset_hash,

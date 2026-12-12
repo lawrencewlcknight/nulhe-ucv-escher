@@ -16,7 +16,8 @@ import torch
 from torch import nn
 
 from .checkpointing import sha256_file
-from .river_resolving_core import RiverCards, UnsupportedRange, river_tree
+from .river_resolving_core import (RiverCards, UnsupportedRange, river_tree,
+                                   compatible_joint_distribution, normalised_factor_reach)
 
 SCHEMA = 'hulhe_range_river_student_v1'
 GLOBAL_HANDS = tuple(combinations(range(52), 2))
@@ -39,22 +40,11 @@ def source_hash():
 
 
 def normalised_reach(reach):
-    reach = np.asarray(reach, dtype=np.float64)
-    if reach.ndim != 2 or reach.shape[0] != 2 or not np.isfinite(reach).all() or (reach < 0).any():
-        raise ValueError('Finite nonnegative two-player factor reaches required')
-    mass = reach.sum(1, keepdims=True)
-    if (mass <= 0).any():
-        raise UnsupportedRange('Empty factor range')
-    return reach / mass
+    return normalised_factor_reach(reach)
 
 
 def joint_marginals(cards, reach):
-    reach = normalised_reach(reach)
-    weights = np.stack([reach[p] * np.maximum(cards.compatible_mass(reach[1-p]), 0) for p in (0, 1)])
-    mass = weights.sum(1, keepdims=True)
-    if (mass <= 1e-15).any():
-        raise UnsupportedRange('No compatible hand-pair mass')
-    return weights / mass
+    return compatible_joint_distribution(cards, reach)[1]
 
 
 def _canonical_cards(board, hands, reach):
