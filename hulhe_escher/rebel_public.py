@@ -40,9 +40,11 @@ def normalise_reach(reach, board=()):
     array[:, ~board_mask(board)] = 0
     # Extended-precision summation makes suit permutations independent of the
     # floating-point order used to accumulate these nonnegative probabilities.
-    totals = array.sum(axis=1, dtype=np.longdouble).astype(np.float64)
-    if (totals <= 0).any():
+    scale = array.max(axis=1)
+    if (scale <= 0).any():
         raise ValueError('Empty board-compatible factor reach')
+    array /= scale[:, None]
+    totals = array.sum(axis=1, dtype=np.longdouble).astype(np.float64)
     array /= totals[:, None]
     array.flags.writeable = False
     return array
@@ -61,8 +63,17 @@ def blocker_mass(weights, board=()):
     weights = np.where(valid, weights, 0)
     card_mass = np.bincount(HAND_ARRAY.ravel(), weights=np.repeat(weights, 2), minlength=52)
     result = weights.sum() - card_mass[HAND_ARRAY[:, 0]] - card_mass[HAND_ARRAY[:, 1]] + weights
-    # Cancellation at exactly zero must not create negative training weights.
-    result = np.maximum(result, 0)
+    # Cancellation can invent support or erase a genuinely tiny positive
+    # counterfactual mass. Resolve uncertain rows by direct nonnegative sums,
+    # rather than interpreting an epsilon threshold as absent support.
+    uncertainty = (2 * NUM_HANDS + 8) * np.finfo(np.float64).eps * weights.sum()
+    uncertain = np.flatnonzero(valid & (result <= uncertainty))
+    positive = np.flatnonzero(weights > 0)
+    for start in range(0, len(uncertain), 64):
+        selected = uncertain[start:start + 64]
+        compatible = ~(HAND_ARRAY[selected, None, :, None] ==
+                       HAND_ARRAY[None, positive, None, :]).any(axis=(2, 3))
+        result[selected] = (compatible * weights[positive]).sum(axis=1)
     result[~valid] = 0
     return result
 
@@ -112,7 +123,7 @@ class PublicBeliefState:
         object.__setattr__(self, 'legal', legal)
         object.__setattr__(self, 'contributions', contributions)
         object.__setattr__(self, 'reach', normalise_reach(self.reach, board))
-        if float(self.reach[0] @ blocker_mass(self.reach[1], board)) <= 0:
+        if not np.any((self.reach[0] > 0) & (blocker_mass(self.reach[1], board) > 0)):
             raise ValueError('No compatible private-hand pair has positive reach')
 
     @classmethod
@@ -164,7 +175,16 @@ class PublicBeliefState:
 
     def joint(self):
         joint = self.reach[0, :, None] * self.reach[1, None, :] * _compatibility()
-        return joint / joint.sum()
+        total = joint.sum()
+        if total < np.finfo(np.float64).tiny:
+            # A valid joint may have mass below the product range of float64.
+            # Normalize in log space rather than rejecting its positive pairs.
+            with np.errstate(divide='ignore'):
+                logs = np.log(self.reach[0, :, None]) + np.log(self.reach[1, None, :])
+            logs[~_compatibility()] = -np.inf
+            joint = np.exp(logs - logs.max())
+            total = joint.sum()
+        return joint / total
 
     def with_reach(self, reach):
         return replace(self, reach=reach)

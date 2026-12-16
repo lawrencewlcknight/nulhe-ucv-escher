@@ -171,7 +171,7 @@ extension, rather than dropping those public positions.
             if factors[seat].sum() <= 0:
                 factors[seat] = self.reach[seat]
                 completed = True
-        if factors[0] @ blocker_mass(factors[1], self.board) <= 0:
+        if not np.any((factors[0] > 0) & (blocker_mass(factors[1], self.board) > 0)):
             if player is not None and reaches[1-player].sum() > 0:
                 factors[player] = self.valid.astype(float)
                 factors[1-player] = reaches[1-player]

@@ -319,3 +319,38 @@ The [experiment guide](docs/WIDE_REBEL32.md) distinguishes the implemented ReBeL
 mechanisms from resource adaptations. Production startup additionally runs a
 full-replay memory check and complete-budget search checks on all four streets.
 Passing these tests establishes implementation consistency, not poker strength.
+
+## Wide P320 public-belief value learning
+
+The `test_belief_value_*` tests cover all-hand river supervision, independent
+hidden-pair chance integration, zero-own-reach targets, tiny positive compatible
+support, frozen value models, turn search and recovery. Evaluation tests include
+real native-game candidate decisions, exact paired scoring, immutable continuation
+identities, partial-prefix reporting and termination of a blocked worker and its
+child process. Cloud tests prepare without network calls and check 64-GiB
+resource settings, the shared ten-hour screening limit, verified recovery
+publication and analysis-only downloads.
+
+```bash
+python3 -m pytest -q tests/test_belief_value_*.py
+```
+
+The existing `test_rebel_public.py`, `test_rebel_search.py`,
+`test_rebel_selfplay.py`, `test_rebel_networks.py` and advanced-search/evaluation
+tests provide regression coverage for the reused components. A separate local
+full-budget native river check completed 4,096 CFR-D updates and an independent
+8,192-round CFR+ reference in 32.1 seconds on one thread. Its respective NashConv
+values were approximately `6.54e-5` and `5.64e-6` big blinds. This single fixture
+is a numerical check, not a production-throughput or playing-strength estimate.
+
+The combined focused and regression suite passed **268 tests**. A separate
+native end-to-end smoke completed initial river and boundary learning, one
+search-driven refresh and the locked audit in 242 seconds. All four recoveries
+passed fresh-process verification; resuming the final recovery reproduced the
+identical candidate checksum and audit results. Evaluation was skipped in this
+curriculum smoke and is covered by the separate evaluator tests above.
+
+The [experiment guide](docs/BELIEF_VALUE48.md) documents the native smoke,
+recovery and analysis download commands. Full 32-worker memory use and optimal
+worker/thread counts are measured by the mandatory production VM preflight;
+reduced local tests do not certify those values. No test submits paid compute.

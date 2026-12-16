@@ -607,6 +607,12 @@ eight workers/threads and the existing 90/18/110-hour execution limits.
 
 The [Wide P320 range-aware river-learning experiment](docs/WIDE_P320_RIVER_LEARNING.md) tests a small auxiliary river policy trained on full-range CFR targets, with matched imitation controls and a paired FO2 confirmation test.
 
+The [Wide P320 public-belief value experiment](docs/BELIEF_VALUE48.md) learns
+river and turn-boundary continuation values around the frozen policy and advanced
+search. Its 48-hour curriculum runs on `c4-highcpu-32` with 64 GiB RAM, followed
+by one shared, parallel ten-hour exploratory screen against existing search and
+Fell Omen 2. Verified recoveries and evaluation journals support continuation.
+
 The [Wide Precision/ReBeL 32-hour experiment](docs/WIDE_REBEL32.md) starts fresh,
 adds complete-current-street public-belief search and all-compatible-hand value
 and policy supervision, and exports P4/P8/P14/P20/P26/P32. It retains the wide

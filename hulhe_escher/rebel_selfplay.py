@@ -71,8 +71,15 @@ def _compatible_mass(weights, hands, valid, deck_size):
     weights = np.where(valid, weights, 0.)
     by_card = np.bincount(hands.ravel(), weights=np.repeat(weights, 2), minlength=deck_size)
     result = weights.sum() - by_card[hands[:, 0]] - by_card[hands[:, 1]] + weights
-    # Only roundoff in a nonnegative sum is removed; value labels are not clipped.
-    return np.maximum(result, 0.)
+    uncertainty = (2 * len(weights) + 8) * np.finfo(np.float64).eps * weights.sum()
+    uncertain = np.flatnonzero(valid & (result <= uncertainty))
+    positive = np.flatnonzero(weights > 0)
+    for start in range(0, len(uncertain), 64):
+        selected = uncertain[start:start+64]
+        compatible = ~(hands[selected, None, :, None] == hands[None, positive, None, :]).any(axis=(2, 3))
+        result[selected] = (compatible * weights[positive]).sum(1)
+    result[~valid] = 0.
+    return result
 
 
 def chance_value_estimate(parent_pbs, child_values, new_cards, *, hands=HAND_ARRAY, deck_size=52):
@@ -117,8 +124,17 @@ def chance_value_estimate(parent_pbs, child_values, new_cards, *, hands=HAND_ARR
 
 def sample_private_pair(pbs, rng):
     """Draw two compatible holdings from the exact factorized joint posterior."""
-    first = pbs.reach[0] * blocker_mass(pbs.reach[1], pbs.board)
+    mass = blocker_mass(pbs.reach[1], pbs.board)
+    first = pbs.reach[0] * mass
     total = first.sum()
+    if total < np.finfo(np.float64).tiny:
+        supported = (pbs.reach[0] > 0) & (mass > 0)
+        if not supported.any():
+            raise ValueError('Empty compatible posterior')
+        logs = np.log(pbs.reach[0, supported]) + np.log(mass[supported])
+        first = np.zeros_like(first)
+        first[supported] = np.exp(logs - logs.max())
+        total = first.sum()
     if not np.isfinite(total) or total <= 0:
         raise ValueError('Empty compatible posterior')
     h0 = int(rng.choice(len(HAND_ARRAY), p=first/total))

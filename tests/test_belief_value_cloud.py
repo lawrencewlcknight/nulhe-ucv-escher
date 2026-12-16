@@ -1,0 +1,346 @@
+"""No paid launch, no mutable scientific plan, and bounded cloud resources."""
+import importlib.util
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tarfile
+
+import pytest
+
+from hulhe_escher import belief_value_cloud as cloud
+from hulhe_escher.belief_value_protocol import (specification, validate_specification,
+    PREFIX, DEFAULT_BUCKET, POLICY_SHA256, EVALUATION_SECONDS)
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'tools'))
+spec = importlib.util.spec_from_file_location('belief_launcher', ROOT/'tools/launch_belief_value48_batch.py')
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+download_spec = importlib.util.spec_from_file_location('belief_downloader', ROOT/'tools/download_belief_value_analysis.py')
+downloader = importlib.util.module_from_spec(download_spec)
+download_spec.loader.exec_module(downloader)
+
+
+def small_archive(repo, destination):
+    with tarfile.open(destination, 'w:gz') as archive:
+        for member in (launcher.PROTOCOL_MEMBER, 'hulhe_escher/advanced_search_protocol.py'):
+            archive.add(repo/member, arcname=member)
+
+
+def test_preparation_is_offline_64g_and_ten_hour_parallel_screen(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher, 'source_archive', small_archive)
+    monkeypatch.setattr(launcher.subprocess, 'run', lambda *a, **k: pytest.fail('No cloud calls during preparation'))
+    directory = tmp_path/'bundle'
+    plan = launcher.build_bundle(directory, run_name=PREFIX+'20261217-test')
+    assert launcher.validate_prepared(directory) == plan
+    job = json.loads((directory/'job.json').read_text())
+    machine = job['allocationPolicy']['instances'][0]['policy']
+    assert machine['machineType'] == 'c4-highcpu-32'
+    assert machine['provisioningModel'] == 'STANDARD'
+    task = job['taskGroups'][0]['taskSpec']
+    assert task['computeResource'] == {'cpuMilli': 32000, 'memoryMib': 60000}
+    assert task['maxRetryCount'] == 0
+    assert plan['evaluation_max_hours'] == 10
+    assert plan['specification']['evaluation']['max_seconds'] == EVALUATION_SECONDS == 36000
+    assert plan['evaluation_parallel'] and not plan['evaluation_confirmatory']
+    assert plan['sources']['files']['P320.pkl']['sha256'] == POLICY_SHA256
+    assert set(plan['sources']['files']) == {'P320.pkl', 'continuation.json'}
+    assert plan['project'] == 'praxis-citron-391817' and plan['region'] == 'us-central1'
+
+
+def test_prepared_machine_or_budget_cannot_be_silently_changed(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher, 'source_archive', small_archive)
+    directory = tmp_path/'bundle'
+    launcher.build_bundle(directory, run_name=PREFIX+'test')
+    job = json.loads((directory/'job.json').read_text())
+    job['allocationPolicy']['instances'][0]['policy']['machineType'] = 'c4-standard-32'
+    (directory/'job.json').write_text(json.dumps(job))
+    with pytest.raises(ValueError, match='job hash'):
+        launcher.validate_prepared(directory)
+    design = specification()
+    design['evaluation']['max_seconds'] += 1
+    with pytest.raises(ValueError, match='locked protocol'):
+        validate_specification(design)
+    with pytest.raises(ValueError, match='Smoke'):
+        validate_specification(specification(True))
+
+
+def test_prefix_claim_and_staging_precede_submission(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher, 'source_archive', small_archive)
+    directory = tmp_path/'bundle'
+    plan = launcher.build_bundle(directory, run_name=PREFIX+'test')
+    calls = []
+    monkeypatch.setattr(launcher, 'verify_cloud_destination', lambda *a, **k: calls.append('verify'))
+    monkeypatch.setattr(launcher.subprocess, 'run', lambda command, **kw: calls.append(command))
+    launcher.submit(directory)
+    assert calls[0] == 'verify'
+    assert '--if-generation-match=0' in calls[1]
+    assert calls[1][-1] == plan['uri']+'/launch.json'
+    assert calls[-1][:4] == ['gcloud', 'batch', 'jobs', 'submit']
+    assert any(c[-1] == plan['uri']+'/inputs/P320.pkl' for c in calls[1:-1])
+
+
+def test_analysis_allowlist_excludes_recovery_logs_and_deals(tmp_path):
+    for name in ('cloud_status.json', 'experiment/report.json',
+                 'experiment/evaluation/report.json', 'experiment/evaluation/groups.jsonl',
+                 'experiment/recovery/H4/state.pkl', 'experiment/models/boundary.pt',
+                 'experiment.log'):
+        path = tmp_path/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{}')
+    assert cloud.analytical_files(tmp_path) == ['cloud_status.json',
+        'experiment/evaluation/report.json', 'experiment/report.json']
+
+
+def test_recovery_upload_precedes_manifest_and_pointer(tmp_path, monkeypatch):
+    names = ('cloud_status.json', 'experiment/recovery/H4/state.pkl',
+             'experiment/recovery/H4/manifest.json', 'experiment/recovery/latest.json')
+    for name in names:
+        path = tmp_path/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{}')
+    state = tmp_path/names[1]
+    checksum = cloud.sha256_file(state)
+    (tmp_path/names[2]).write_text(json.dumps(dict(verified=True,
+        bytes=state.stat().st_size, sha256=checksum)))
+    (tmp_path/names[3]).write_text(json.dumps(dict(path='H4', verified=True, sha256=checksum)))
+    calls = []
+    monkeypatch.setattr(cloud, 'storage', lambda *a: calls.append(str(a[-1])))
+    cloud.publish(tmp_path, DEFAULT_BUCKET+'/'+PREFIX+'test', {}, final=True)
+    positions = [next(i for i, uri in enumerate(calls) if uri.endswith('/'+name)) for name in names[1:]]
+    assert positions == sorted(positions)
+    assert (tmp_path/'analysis_manifest.json').is_file()
+
+
+def test_publication_rejects_symlink(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    (tmp_path/'experiment/models').mkdir(parents=True)
+    (tmp_path/'outside').write_text('secret')
+    (tmp_path/'experiment/models/values.pt').symlink_to(tmp_path/'outside')
+    monkeypatch.setattr(cloud, 'storage', lambda *a: None)
+    with pytest.raises(ValueError, match='symlink'):
+        cloud.publish(tmp_path, DEFAULT_BUCKET+'/'+PREFIX+'test', {})
+
+
+def test_publication_rejects_unverified_recovery(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    checkpoint = tmp_path/'experiment/recovery/H4'
+    checkpoint.mkdir(parents=True)
+    (checkpoint/'state.pkl').write_bytes(b'incomplete')
+    (checkpoint/'manifest.json').write_text(json.dumps(dict(verified=False)))
+    monkeypatch.setattr(cloud, 'storage', lambda *a: pytest.fail('Cannot upload unverified state'))
+    with pytest.raises(ValueError, match='verification/checksum'):
+        cloud.publish(tmp_path, DEFAULT_BUCKET+'/'+PREFIX+'test', {})
+
+
+@pytest.mark.parametrize('name', ['../report.json', '/report.json', 'experiment/models/config.json',
+    'experiment/evaluation/hands.jsonl', 'experiment/recovery/H4/manifest.json', 'experiment.log'])
+def test_analysis_download_rejects_nonanalytical_paths(name):
+    with pytest.raises(ValueError, match='Unsafe/non-analytical'):
+        downloader.validate_manifest(dict(protocol=specification()['protocol'],
+            files=[dict(path=name, bytes=2, sha256='0'*64)]))
+
+
+def test_analysis_download_checks_hash_and_skips_unchanged(tmp_path, monkeypatch):
+    body = b'{"status":"COMPLETE"}'
+    entry = dict(path='experiment/report.json', bytes=len(body), sha256=hashlib.sha256(body).hexdigest())
+    manifest = dict(protocol=specification()['protocol'], files=[entry])
+    calls = []
+
+    def copy(command, **kwargs):
+        calls.append(command)
+        Path(command[-1]).write_bytes(json.dumps(manifest).encode()
+            if command[-2].endswith('/analysis_manifest.json') else body)
+
+    monkeypatch.setattr(downloader.subprocess, 'run', copy)
+    assert downloader.download(PREFIX+'test', tmp_path) == 1
+    assert (tmp_path/'experiment/report.json').read_bytes() == body
+    assert downloader.download(PREFIX+'test', tmp_path) == 0
+    assert len(calls) == 3
+    manifest['files'][0]['sha256'] = '0'*64
+    with pytest.raises(ValueError, match='checksum mismatch'):
+        downloader.download(PREFIX+'test', tmp_path)
+
+
+def test_analysis_download_uses_validated_immutable_object(tmp_path, monkeypatch):
+    body = b'{"generation":1}'
+    checksum = hashlib.sha256(body).hexdigest()
+    entry = dict(path='experiment/report.json', bytes=len(body), sha256=checksum,
+        object='analysis_snapshots/'+checksum+'/experiment/report.json')
+    manifest = dict(protocol=specification()['protocol'], files=[entry])
+    sources = []
+    def copy(command, **kwargs):
+        sources.append(command[-2])
+        Path(command[-1]).write_bytes(json.dumps(manifest).encode()
+            if command[-2].endswith('/analysis_manifest.json') else body)
+    monkeypatch.setattr(downloader.subprocess, 'run', copy)
+    assert downloader.download(PREFIX+'test', tmp_path) == 1
+    assert sources[-1].endswith('/'+entry['object'])
+    assert (tmp_path/entry['path']).read_bytes() == body
+    entry['object'] = 'inputs/P320.pkl'
+    with pytest.raises(ValueError, match='Invalid immutable'):
+        downloader.validate_manifest(manifest)
+
+
+def _recovery(root, label, content):
+    directory = root/'experiment/recovery'/label
+    directory.mkdir(parents=True)
+    (directory/'state.pkl').write_bytes(content)
+    checksum = hashlib.sha256(content).hexdigest()
+    (directory/'manifest.json').write_text(json.dumps(dict(verified=True,
+        bytes=len(content), sha256=checksum)))
+    return dict(path='recovery/'+label, verified=True, sha256=checksum)
+
+
+def test_publication_freezes_recovery_pointer_before_concurrent_checkpoint(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{"status":"RUNNING"}')
+    first = _recovery(tmp_path, 'P4', b'first verified recovery')
+    pointer = tmp_path/'experiment/latest.json'
+    pointer.write_text(json.dumps(first))
+    remote, order = {}, []
+    raced = False
+    def transfer(_command, source, uri):
+        nonlocal raced
+        name = uri.split('/run/', 1)[1]
+        remote[name] = Path(source).read_bytes()
+        order.append(name)
+        if name == 'experiment/recovery/P4/state.pkl' and not raced:
+            raced = True
+            newer = _recovery(tmp_path, 'P8', b'newer verified recovery')
+            pointer.write_text(json.dumps(newer))
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    uploaded = {}
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    assert json.loads(remote['experiment/latest.json']) == first
+    assert 'experiment/recovery/P8/state.pkl' not in remote
+    assert order.index('experiment/recovery/P4/state.pkl') < order.index('experiment/latest.json')
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    assert json.loads(remote['experiment/latest.json'])['path'] == 'recovery/P8'
+    assert remote['experiment/recovery/P8/state.pkl'] == b'newer verified recovery'
+
+
+def test_analysis_manifest_pins_frozen_bytes_and_old_snapshots_survive_next_pass(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{"status":"RUNNING"}')
+    report = tmp_path/'experiment/report.json'
+    report.parent.mkdir()
+    report.write_text('{"generation":1}')
+    first = report.read_bytes()
+    remote, raced = {}, False
+    def transfer(_command, source, uri):
+        nonlocal raced
+        name = uri.split('/run/', 1)[1]
+        remote[name] = Path(source).read_bytes()
+        if name.endswith('/experiment/report.json') and not raced:
+            raced = True
+            report.write_text('{"generation":2}')
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    uploaded = {}
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    first_manifest = json.loads(remote['analysis_manifest.json'])
+    row = next(row for row in first_manifest['files'] if row['path'] == 'experiment/report.json')
+    assert row['object'] == 'analysis_snapshots/'+row['sha256']+'/'+row['path']
+    assert remote[row['object']] == first
+    assert hashlib.sha256(remote[row['object']]).hexdigest() == row['sha256']
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    latest_manifest = json.loads(remote['analysis_manifest.json'])
+    latest = next(row for row in latest_manifest['files'] if row['path'] == 'experiment/report.json')
+    assert remote[latest['object']] == report.read_bytes() != first
+    assert remote[row['object']] == first  # A reader holding the old manifest still succeeds.
+
+
+def test_cloud_retains_only_explicit_turn_targets_and_verified_recovery_pickles(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    for name in ('turn_targets/00000001-0.pkl', 'targets/river.pkl', 'replay.pkl'):
+        path = tmp_path/'experiment'/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'target')
+    names = []
+    monkeypatch.setattr(cloud, 'storage', lambda command, path, uri: names.append(uri))
+    cloud.publish(tmp_path, 'gs://bucket/run', {}, final=True)
+    assert 'gs://bucket/run/experiment/turn_targets/' in names
+    assert not any(name.endswith('/targets/river.pkl') or name.endswith('/replay.pkl') for name in names)
+    assert all('turn_targets' not in name for name in cloud.analytical_files(tmp_path))
+
+
+def test_disposable_preflight_model_does_not_publish_as_experiment_model(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    for name in ('models/river-g00001.pt', 'preflight/river.pt'):
+        path = tmp_path/'experiment'/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'weights')
+    names = []
+    monkeypatch.setattr(cloud, 'storage', lambda *args: names.append(args[-1]))
+    cloud.publish(tmp_path, 'gs://bucket/run', {})
+    assert 'gs://bucket/run/experiment/models/river-g00001.pt' in names
+    assert 'gs://bucket/run/experiment/preflight/river.pt' not in names
+
+
+def test_verified_unchanged_recovery_is_not_rehashed_each_periodic_pass(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    _recovery(tmp_path, 'P4', b'large immutable recovery')
+    real_hash = cloud.sha256_file
+    hashes = []
+    def counted(path):
+        hashes.append(str(path))
+        return real_hash(path)
+    monkeypatch.setattr(cloud, 'sha256_file', counted)
+    monkeypatch.setattr(cloud, 'storage', lambda *args: None)
+    uploaded = {}
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    assert len(hashes) == 1
+    state = tmp_path/'experiment/recovery/P4/state.pkl'
+    state.write_bytes(b'mutated recovery')
+    with pytest.raises(ValueError, match='verification/checksum'):
+        cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+
+
+def test_final_status_snapshot_is_checksummed_and_live_success_marker_is_last(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{"status":"COMPLETE","elapsed_seconds":42}')
+    remote, order = {}, []
+    def transfer(_command, path, uri):
+        name = uri.split('/run/', 1)[1]
+        remote[name] = Path(path).read_bytes()
+        order.append(name)
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    cloud.publish(tmp_path, 'gs://bucket/run', {}, final=True)
+    assert order[-1] == 'cloud_status.json'
+    manifest = json.loads(remote['analysis_manifest.json'])
+    row = next(row for row in manifest['files'] if row['path'] == 'cloud_status_snapshot.json')
+    snapshot = json.loads(remote[row['object']])
+    assert snapshot['status'] == 'COMPLETE' and snapshot['snapshot_unix'] > 0
+    assert row['sha256'] == hashlib.sha256(remote[row['object']]).hexdigest()
+    assert not any(row['path'] == 'cloud_status.json' for row in manifest['files'])
+
+
+def test_failed_final_publication_does_not_publish_complete_marker(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{"status":"COMPLETE"}')
+    names = []
+    def transfer(_command, path, uri):
+        name = uri.split('/run/', 1)[1]
+        names.append(name)
+        if name == 'analysis_manifest.json':
+            raise RuntimeError('upload failed')
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    with pytest.raises(RuntimeError, match='upload failed'):
+        cloud.publish(tmp_path, 'gs://bucket/run', {}, final=True)
+    assert 'cloud_status.json' not in names
+
+
+def test_turn_target_uploads_are_bounded_batches_and_skip_unchanged(tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    directory = tmp_path/'experiment/turn_targets'
+    directory.mkdir(parents=True)
+    for index in range(130):
+        (directory/f'{index:09d}-0.pkl').write_bytes(b'public target')
+    batches = []
+    def transfer(*args):
+        if args[-1].endswith('/turn_targets/'):
+            batches.append(args[1:-1])
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    uploaded = {}
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
+    assert [len(batch) for batch in batches] == [64, 64, 2]
+    assert len({str(path) for batch in batches for path in batch}) == 130
