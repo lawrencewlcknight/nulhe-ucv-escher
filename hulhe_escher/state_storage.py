@@ -34,7 +34,7 @@ def _cpu_state_dict(model) -> dict[str, torch.Tensor]:
 
 def _reservoir_state(buffer) -> dict[str, Any]:
     size = min(int(buffer.cur_id), int(buffer.buffer_size))
-    return {
+    result = {
         "cur_id": int(buffer.cur_id),
         "size": size,
         # Views avoid doubling HULHE's large replay allocation before torch.save.
@@ -43,16 +43,27 @@ def _reservoir_state(buffer) -> dict[str, Any]:
         "q_value_mask": np.asarray(buffer.q_value_mask_buf[:size]),
         "iteration": np.asarray(buffer.iteration_buf[:size]),
     }
+    if hasattr(buffer, "sample_weight_buf"):
+        result["sample_weight"] = np.asarray(buffer.sample_weight_buf[:size])
+    return result
 
 
 def _load_reservoir_state(buffer, state: Mapping[str, Any]) -> None:
     size = int(state["size"])
     if size > int(buffer.buffer_size):
         raise ValueError("Saved reservoir exceeds configured capacity")
+    if hasattr(buffer, "sample_weight_buf") != ("sample_weight" in state):
+        raise ValueError("Replay own-reach weighting contract differs")
+    if 'sample_weight' in state:
+        weights = np.asarray(state['sample_weight'])
+        if weights.shape != (size,) or not np.isfinite(weights).all() or np.any(weights <= 0):
+            raise ValueError('Invalid saved replay own-reach weights')
     restore_features(buffer.infostate_buf, state["infostate"], size)
     buffer.q_value_buf[:size] = state["q_value"]
     buffer.q_value_mask_buf[:size] = state["q_value_mask"]
     buffer.iteration_buf[:size] = state["iteration"]
+    if "sample_weight" in state:
+        buffer.sample_weight_buf[:size] = state["sample_weight"]
     buffer.cur_id = int(state["cur_id"])
 
 

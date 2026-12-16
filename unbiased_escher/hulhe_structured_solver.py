@@ -291,6 +291,9 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         regret_policy_architecture: str = "plain",
         policy_group_sampling: str = "uniform",
         regret_target_estimator: str = "current",
+        public_river_samples: int = 1,
+        public_baseline_hands: int = 1,
+        public_critic_rows: int = 64,
         critic_network_layers=None,
         calibration_network_layers=None,
         calibration_branch_width: int | None = None,
@@ -306,9 +309,14 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         if regret_policy_architecture not in ("plain", "deep_residual_v1", "hybrid_residual_v1", "protected_sequential_v1"):
             raise ValueError("Unknown regret/policy architecture")
         self.regret_policy_architecture = regret_policy_architecture
-        if regret_target_estimator not in ("current", "precision_combined_v1"):
+        if regret_target_estimator not in ("current", "precision_combined_v1", "public_all_hands_v1"):
             raise ValueError("Unknown regret target estimator")
         self.regret_target_estimator = regret_target_estimator
+        self.public_river_samples = int(public_river_samples)
+        self.public_baseline_hands = int(public_baseline_hands)
+        self.public_critic_rows = int(public_critic_rows)
+        if min(self.public_river_samples, self.public_baseline_hands, self.public_critic_rows) < 1:
+            raise ValueError('Public supervision budgets must be positive')
         self._precision_runtime = None
         self.feature_encoder = make_feature_encoder(feature_encoder_id)
         self.critic_min_train_steps = int(critic_min_train_steps)
@@ -342,10 +350,20 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         if self.average_policy_loss != GROUPED_SOFT_TARGET_CROSS_ENTROPY:
             raise ValueError("The structured experiment requires grouped policy CE")
 
+    def dfs(self, state, traverser, my_reach=1.0, opp_reach=1.0,
+            opp_sample_reach=1.0, sample_reach=1.0):
+        if self.regret_target_estimator != 'public_all_hands_v1':
+            return super().dfs(state, traverser, my_reach, opp_reach, opp_sample_reach, sample_reach)
+        from hulhe_escher.public_supervision_training import collect_public_trajectory
+        return collect_public_trajectory(self, traverser)
+
     def _reset_architecture_diagnostics(self):
         super()._reset_architecture_diagnostics()
         if self.regret_target_estimator == "precision_combined_v1":
             from hulhe_escher.precision_training import STAT_KEYS
+            self._architecture_stats.update({key: 0. for key in STAT_KEYS})
+        if self.regret_target_estimator == 'public_all_hands_v1':
+            from hulhe_escher.public_supervision_training import STAT_KEYS
             self._architecture_stats.update({key: 0. for key in STAT_KEYS})
 
     def _regret_target_for_record(self, state, traverser, target):
@@ -401,6 +419,10 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
             policy_sampling_seed=self.feature_replay_seed,
             regret_policy_architecture=self.regret_policy_architecture,
         )
+        if self.regret_target_estimator == 'public_all_hands_v1':
+            self.ave_policy_trainer.buffer = CompactReservoirBuffer(
+                self.ave_policy_buffer_size, self.infostate_size, self.action_size,
+                device=self.device, seed=self.feature_replay_seed + 100, sample_weights=True)
         random.setstate(rng_after_legacy["python"])
         np.random.set_state(rng_after_legacy["numpy"])
         torch.random.set_rng_state(rng_after_legacy["torch"])
@@ -434,6 +456,8 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
             )
             for player in range(self.num_players)
         ]
+        for trainer in self.regret_trainers:
+            trainer.public_supervision = self.regret_target_estimator == 'public_all_hands_v1'
 
     def init_q_value_trainer(self):
         self.q_value_trainer = StructuredHULHEQEnsemble(

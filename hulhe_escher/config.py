@@ -33,7 +33,8 @@ def smoke_config():
 def validate_config(config):
     expected = baseline_config()
     optional = {"critic_branch_width", "policy_group_sampling", "regret_policy_architecture",
-                "regret_target_estimator"}
+                "regret_target_estimator", "public_river_samples", "public_baseline_hands",
+                "public_critic_rows"}
     if not set(expected) <= set(config) or set(config) - set(expected) - optional:
         raise ValueError("Configuration keys differ from the versioned baseline")
     if "critic_branch_width" in config and (
@@ -62,8 +63,23 @@ def validate_config(config):
     if config.get("policy_group_sampling", "uniform") not in ("uniform", "objective_mass"):
         raise ValueError("Unknown policy_group_sampling")
     estimator = config.get("regret_target_estimator", "current")
-    if estimator not in ("current", "precision_combined_v1"):
+    if estimator not in ("current", "precision_combined_v1", "public_all_hands_v1"):
         raise ValueError("Unknown regret_target_estimator")
+    public_keys = {"public_river_samples", "public_baseline_hands", "public_critic_rows"}
+    if estimator == "public_all_hands_v1":
+        if (not public_keys <= config.keys() or config['use_residual_calibration']
+                or config['sampling_uniform_floor_mass'] != 1.0
+                or config['policy_group_sampling'] != 'objective_mass'
+                or config['fixed_control_variate_beta'] != 1.0
+                or config.get('regret_policy_architecture', 'plain') != 'plain'):
+            raise ValueError('Public supervision requires its fixed-proposal weighted-replay contract')
+        for key in public_keys:
+            if type(config[key]) is not int or config[key] <= 0:
+                raise ValueError(key + ' must be a positive integer')
+        if config['public_river_samples'] != 1:
+            raise ValueError('Version 1 fixes one independent public river draw per chance boundary')
+    elif public_keys & config.keys():
+        raise ValueError('Public supervision options require public_all_hands_v1')
     if estimator == "precision_combined_v1" and (
             config["fixed_control_variate_beta"] != 1.0
             or config["sampling_uniform_floor_mass"] != .2
@@ -131,8 +147,14 @@ def make_solver(config=None, *, seed=0, workers=1):
     else:
         solver = ParallelStructuredGroupedUCVEscher(
             **kwargs, parallel_num_workers=workers, parallel_run_seed=seed,
-            parallel_collection_chunk_size=min(1200, config["num_traversals"]),
-            parallel_ray_object_store_memory=128 * 1024**2,
+            parallel_collection_chunk_size=(workers if config.get('regret_target_estimator') == 'public_all_hands_v1'
+                                            else min(1200, config["num_traversals"])),
+            # A complete all-hand turn payload can exceed the legacy 128 MiB
+            # store by itself. Bound dispatch to one episode per worker and
+            # reserve enough shared memory for the eight-worker production run.
+            parallel_ray_object_store_memory=(2 * 1024**3
+                if config.get('regret_target_estimator') == 'public_all_hands_v1'
+                else 128 * 1024**2),
             parallelize_independent_learners=False, parallel_cache_actor_snapshots=True)
     for key, value in runtime.items():
         setattr(solver, key, value)

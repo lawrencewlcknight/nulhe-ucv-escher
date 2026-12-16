@@ -68,6 +68,21 @@ def fit_cached_regrets(trainer, iteration):
         "cached_rows": size, "cache_bytes": targets.numel() * targets.element_size(),
         "cache_build_seconds": time.perf_counter() - started, "cache_lifetime": "this_fit_only",
     }
+    if getattr(trainer, 'public_supervision', False):
+        # Public counterfactual magnitudes differ across streets. Record both
+        # current increments and accumulated fit targets; never normalize by a
+        # changing opponent range merely to make these magnitudes look similar.
+        columns = trainer.feature_encoder.replay_context_columns()[1]
+        streets = np.argmax(trainer.buffer.infostate_buf[:size, columns], axis=1)
+        by_street = {}
+        for street, name in enumerate(('preflop', 'flop', 'turn', 'river')):
+            ids = np.flatnonzero(streets == street)
+            if len(ids):
+                increment = trainer.buffer.q_value_buf[ids].astype(np.float64)
+                cumulative = targets[torch.as_tensor(ids, device=trainer.device)].double()
+                by_street[name] = dict(rows=len(ids), increment_rms=float(np.sqrt(np.square(increment).mean())),
+                                      cumulative_target_rms=float(cumulative.square().mean().sqrt().item()))
+        trainer.last_target_cache_stats['public_supervision_by_street'] = by_street
     if getattr(trainer, "regret_policy_architecture", "plain") == "protected_sequential_v1":
         from hulhe_escher.sequential_training import ProtectedFit
         fit = ProtectedFit(trainer, trainer.buffer.infostate_buf[:size], targets,

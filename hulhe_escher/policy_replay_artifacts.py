@@ -13,6 +13,7 @@ from .storage_transfer import run_transfer
 
 FIELDS = {"infostate": "infostate_buf", "q_value": "q_value_buf",
           "q_value_mask": "q_value_mask_buf", "iteration": "iteration_buf"}
+OPTIONAL_FIELDS = {"sample_weight": "sample_weight_buf"}
 
 
 def safe_path(root, relative):
@@ -46,7 +47,8 @@ def policy_records(manifest, metadata):
     records = {r["path"]: r for r in manifest["array_shards"]}
     state = metadata["average_policy_trainer"]["buffer"]
     result = {}
-    for name in FIELDS:
+    names = [*FIELDS, *(name for name in OPTIONAL_FIELDS if name in state)]
+    for name in names:
         marker = state[name]
         if not isinstance(marker, dict) or set(marker) != {"__hulhe_numpy_shard__"}:
             raise ValueError("Policy replay must use numpy shards")
@@ -66,21 +68,26 @@ def load_policy_replay(root):
         array = np.load(path, mmap_mode="r", allow_pickle=False)
         if list(array.shape) != record["shape"] or str(array.dtype) != record["dtype"]:
             raise ValueError("Policy replay shape or dtype mismatch")
-        if array.dtype != np.float32 or len(array) != state["size"]:
+        expected_dtype = np.float64 if name == "sample_weight" else np.float32
+        if array.dtype != expected_dtype or len(array) != state["size"]:
             raise ValueError("Invalid policy replay rows")
-        arrays[FIELDS[name]] = array
+        arrays[{**FIELDS, **OPTIONAL_FIELDS}[name]] = array
     n = state["size"]
     if n < 1 or state["cur_id"] < n:
         raise ValueError("Invalid policy reservoir size")
     if (arrays["q_value_buf"].shape != (n, 3) or arrays["q_value_mask_buf"].shape != (n, 3)
             or arrays["iteration_buf"].shape != (n, 1) or arrays["infostate_buf"].ndim != 2):
         raise ValueError("Invalid policy replay columns")
+    if "sample_weight_buf" in arrays:
+        weights = arrays["sample_weight_buf"]
+        if weights.shape != (n,) or not np.isfinite(weights).all() or np.any(weights <= 0):
+            raise ValueError("Invalid policy replay own-reach weights")
     buffer = SimpleNamespace(**arrays, cur_id=state["cur_id"], buffer_size=n, action_size=3)
     return buffer, metadata, manifest
 
 
 def prepare(source, output, *, metadata_only=False):
-    """Fetch only metadata and four policy shards, never an entire run directory."""
+    """Fetch policy shards, including optional own-reach weights, and metadata."""
     if not source.startswith("gs://"):
         raise ValueError("Preparation requires a gs:// checkpoint directory")
     output = Path(output)
@@ -124,6 +131,8 @@ def prepare(source, output, *, metadata_only=False):
         metadata_bytes=manifest["metadata_size_bytes"],
         files=[r["path"] for r in records.values()], metadata_only=metadata_only,
         partial_checkpoint=True, note="Policy replay subset; not a resumable full training state")
+    if "sample_weight" in records:
+        plan["row_weighting"] = "iteration_power_times_own_realization_reach"
     (output / "policy_subset.json").write_text(json.dumps(plan, indent=2) + "\n")
     print(json.dumps(plan, indent=2), flush=True)
     if not metadata_only:

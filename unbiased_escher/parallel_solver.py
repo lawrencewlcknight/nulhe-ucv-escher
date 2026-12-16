@@ -46,12 +46,15 @@ def _reservoir_payload(buffer) -> dict[str, np.ndarray]:
             "Traversal worker capacity was exceeded; increase the derived "
             "worker collection capacity"
         )
-    return {
+    result = {
         "infostates": np.asarray(buffer.infostate_buf[:size]).copy(),
         "values": np.asarray(buffer.q_value_buf[:size]).copy(),
         "legal_masks": np.asarray(buffer.q_value_mask_buf[:size]).copy(),
         "iterations": np.asarray(buffer.iteration_buf[:size]).copy(),
     }
+    if hasattr(buffer, "sample_weight_buf"):
+        result["sample_weights"] = np.asarray(buffer.sample_weight_buf[:size]).copy()
+    return result
 
 
 def _circular_payload(buffer) -> dict[str, np.ndarray]:

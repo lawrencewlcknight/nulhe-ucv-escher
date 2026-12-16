@@ -26,6 +26,7 @@ class CompactReservoirBuffer:
         device: str = "cpu",
         seed: int = 0,
         feature_array_factory=None,
+        sample_weights: bool = False,
     ):
         self.buffer_size = int(buffer_size)
         self.infostate_size = int(infostate_size)
@@ -41,12 +42,18 @@ class CompactReservoirBuffer:
             (self.buffer_size, self.action_size), dtype=np.float32
         )
         self.iteration_buf = np.empty((self.buffer_size, 1), dtype=np.float32)
+        if sample_weights:
+            self.sample_weight_buf = np.empty(self.buffer_size, dtype=np.float64)
         self.cur_id = 0
 
     def reset(self) -> None:
         self.cur_id = 0
 
-    def add(self, infostate, q_value, q_value_mask, iteration) -> None:
+    def add(self, infostate, q_value, q_value_mask, iteration, sample_weight=1.0) -> None:
+        if not np.isfinite(sample_weight) or sample_weight <= 0:
+            raise ValueError("Replay sample weight must be finite and positive")
+        if sample_weight != 1 and not hasattr(self, "sample_weight_buf"):
+            raise ValueError("This reservoir does not store sample weights")
         stream_index = int(self.cur_id)
         if stream_index < self.buffer_size:
             target = stream_index
@@ -57,6 +64,8 @@ class CompactReservoirBuffer:
             self.q_value_buf[target] = q_value
             self.q_value_mask_buf[target] = q_value_mask
             self.iteration_buf[target] = iteration
+            if hasattr(self, "sample_weight_buf"):
+                self.sample_weight_buf[target] = sample_weight
         self.cur_id += 1
 
     def add_batch(self, payload: Mapping[str, np.ndarray]) -> None:
@@ -64,6 +73,15 @@ class CompactReservoirBuffer:
         count = int(len(payload["iterations"]))
         if count == 0:
             return
+        weights = payload.get("sample_weights")
+        if hasattr(self, "sample_weight_buf"):
+            if weights is None:
+                raise ValueError("Weighted reservoir requires explicit sample weights")
+            weights = np.asarray(weights, dtype=np.float64)
+            if weights.shape != (count,) or not np.isfinite(weights).all() or np.any(weights <= 0):
+                raise ValueError("Invalid replay sample weights")
+        elif weights is not None:
+            raise ValueError("Cannot discard replay sample weights")
 
         source_offset = 0
         direct_count = min(count, max(0, self.buffer_size - int(self.cur_id)))
@@ -74,6 +92,8 @@ class CompactReservoirBuffer:
             self.q_value_buf[target] = payload["values"][source]
             self.q_value_mask_buf[target] = payload["legal_masks"][source]
             self.iteration_buf[target] = payload["iterations"][source]
+            if weights is not None:
+                self.sample_weight_buf[target] = weights[source]
             self.cur_id += direct_count
             source_offset = direct_count
 
@@ -110,9 +130,16 @@ class CompactReservoirBuffer:
                 self.iteration_buf[target_indices] = payload["iterations"][
                     source_indices
                 ]
+                if weights is not None:
+                    self.sample_weight_buf[target_indices] = weights[source_indices]
             self.cur_id += remaining
 
     def sample(self, num_samples: int = -1):
+        if hasattr(self, "sample_weight_buf"):
+            raise ValueError(
+                "Weighted policy replay must use grouped_policy_data; "
+                "legacy sample() would discard own-reach weights"
+            )
         length = min(int(self.cur_id), self.buffer_size)
         if num_samples < 0 or int(num_samples) >= length:
             indices = slice(0, length)
@@ -130,7 +157,7 @@ class CompactReservoirBuffer:
         )
 
     def nbytes(self) -> int:
-        return sum(
+        return getattr(self, "sample_weight_buf", np.empty(0)).nbytes + sum(
             array.nbytes
             for array in (
                 self.infostate_buf,

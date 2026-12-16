@@ -6,6 +6,12 @@ from .parallel_solver import ParallelUnbiasedControlVariateEscher, UCVEscherTrav
 class StructuredGroupedTraversalWorker(UCVEscherTraversalWorker):
     SOLVER_CLASS = StructuredHULHEGroupedWideUCVEscher
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self._solver.regret_target_estimator == 'public_all_hands_v1':
+            from hulhe_escher.public_supervision_training import install_public_scratch
+            install_public_scratch(self._solver, self._max_traversals)
+
 
 class ParallelStructuredGroupedUCVEscher(
     ParallelUnbiasedControlVariateEscher, StructuredHULHEGroupedWideUCVEscher

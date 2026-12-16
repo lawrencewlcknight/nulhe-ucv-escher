@@ -169,6 +169,9 @@ def main(argv=None):
             if config.get("regret_target_estimator") == "precision_combined_v1":
                 row["target_precision"] = {k: v for k, v in solver._architecture_stats.items()
                                            if k.startswith("precision_")}
+            if config.get('regret_target_estimator') == 'public_all_hands_v1':
+                row['public_supervision'] = {k: v for k, v in solver._architecture_stats.items()
+                                             if k.startswith('public_')}
             persistence_started = time.perf_counter()
             if recovery:
                 state_name = f"state_{iteration:06d}"

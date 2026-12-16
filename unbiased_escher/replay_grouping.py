@@ -175,6 +175,11 @@ def grouped_policy_data(buffer, iteration, gamma, device, *, context_columns=Non
         ids = inverse[rows]
         weights = np.power(np.maximum(buffer.iteration_buf[rows, 0].astype(np.float64), 0)
                            / float(iteration) * 2, gamma)
+        if hasattr(buffer, "sample_weight_buf"):
+            reach = buffer.sample_weight_buf[rows]
+            if not np.isfinite(reach).all() or np.any(reach <= 0):
+                raise ValueError("Policy own-reach weights must be finite and positive")
+            weights *= reach
         values = buffer.q_value_buf[rows].astype(np.float64)
         if not np.isfinite(weights).all() or not np.isfinite(values).all():
             raise ValueError("Nonfinite policy replay weights or targets")
@@ -195,13 +200,19 @@ def grouped_policy_data(buffer, iteration, gamma, device, *, context_columns=Non
         stop = min(start + chunk_rows, groups)
         targets[start:stop] = numerators[start:stop] / masses[start:stop, None]
     del numerators
-    weights = (masses * (float(groups) / size)).astype(np.float32)
+    # Explicit realization reaches can be much smaller than float32 can hold
+    # on long betting histories. Keep their positive objective mass in float64;
+    # the legacy unweighted-replay path retains its exact existing precision.
+    weight_dtype = np.float64 if hasattr(buffer, "sample_weight_buf") else np.float32
+    weights = (masses * (float(groups) / size)).astype(weight_dtype)
     summary = {**counts, "fit_iteration": int(iteration), "unique_groups": groups,
                "unique_fraction": groups / size, "group_order": "exact_fingerprint_v1",
                "chunk_rows": chunk_rows, "full_feature_copy_bytes": int(feature_copy_bytes),
                "grouped_index_bytes": int(first.nbytes),
                "grouped_target_bytes": int(targets.nbytes + masks.nbytes + weights.nbytes),
                "grouping_seconds": time.perf_counter() - started}
+    if hasattr(buffer, "sample_weight_buf"):
+        summary["row_weighting"] = "iteration_power_times_own_realization_reach"
     if context_columns is not None:
         ess = np.divide(weight_sums ** 2, squared_weight_sums,
                         out=np.zeros((2, 4)), where=squared_weight_sums > 0)

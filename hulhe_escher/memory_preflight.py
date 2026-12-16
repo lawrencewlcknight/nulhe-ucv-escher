@@ -27,6 +27,10 @@ def probe(output, *, small=False, config=None, workers=1, threads=4):
         for key in ("advantage_buffer_size", "ave_policy_buffer_size", "baseline_buffer_size", "calibration_buffer_size"):
             config[key] = 64
         config["ave_policy_batch_size"] = 8
+        if config.get("regret_target_estimator") == "public_all_hands_v1":
+            # One public trajectory evaluates many hands and betting branches;
+            # the ordinary 16-private-trajectory smoke budget is inappropriate.
+            config["num_traversals"] = 1
     config["average_policy_train_steps"] = 2 if small else 500
     config["policy_validation_steps"] = [1, 2] if small else [250, 500]
     torch.set_num_threads(threads)
@@ -36,12 +40,17 @@ def probe(output, *, small=False, config=None, workers=1, threads=4):
         # Synthetic rows are then used only for the isolated capacity check.
         solver.iteration()
         buffers = [solver.ave_policy_trainer.buffer, *[t.buffer for t in solver.regret_trainers],
-                   *[m.buffer for m in solver.q_value_trainer.members], solver.calibration_trainer.buffer]
+                   *[m.buffer for m in solver.q_value_trainer.members]]
+        if solver.calibration_trainer is not None:
+            buffers.append(solver.calibration_trainer.buffer)
         # Touch every allocated page, not just virtual allocations or occupied early replay.
         for buffer in buffers:
             for value in vars(buffer).values():
                 if isinstance(value, np.ndarray):
                     value.fill(0)
+            if hasattr(buffer, "sample_weight_buf"):
+                # Synthetic rows must carry positive mass for weighted replay.
+                buffer.sample_weight_buf.fill(1)
         for trainer in [solver.ave_policy_trainer, *solver.regret_trainers]:
             buffer = trainer.buffer
             n = buffer.buffer_size
@@ -58,7 +67,8 @@ def probe(output, *, small=False, config=None, workers=1, threads=4):
             buffer.cur_id = n
         for member in solver.q_value_trainer.members:
             member.buffer.size = member.buffer.buffer_size
-        solver.calibration_trainer.buffer.size = solver.calibration_trainer.buffer.capacity
+        if solver.calibration_trainer is not None:
+            solver.calibration_trainer.buffer.size = solver.calibration_trainer.buffer.capacity
         solver.num_iteration = 1
         solver.train_average_policy()
         kwargs = dict(seed=771, repository_commit="synthetic-memory-probe", config=config)
