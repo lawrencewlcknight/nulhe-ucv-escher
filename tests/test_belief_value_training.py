@@ -2,6 +2,7 @@
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 import time
+import math
 
 import numpy as np
 import pytest
@@ -34,6 +35,57 @@ def test_ordered_pool_does_not_wait_forever_for_a_stalled_task():
         list(pool.map([.3], time.sleep, deadline=started+.02))
     assert time.monotonic()-started < .2
     assert pool.closed
+
+
+def test_infinite_pool_deadline_uses_unbounded_wait_and_retains_submission_order(monkeypatch):
+    import hulhe_escher.belief_value_training as training
+    waits = []
+    original_wait = training.wait
+    def checked_wait(futures, timeout=None):
+        waits.append(timeout)
+        assert timeout is None
+        return original_wait(futures, timeout=timeout)
+    monkeypatch.setattr(training, 'wait', checked_wait)
+    def finish(row):
+        time.sleep(row[1])
+        return row[0]
+    with OrderedWorkerPool('unused', {'workers': 2}, executor=ThreadPoolExecutor(2)) as pool:
+        assert list(pool.map([(0, .02), (1, 0)], finish, deadline=math.inf)) == [0, 1]
+    assert waits == [None, None]
+
+
+@pytest.mark.parametrize('deadline', [None, math.inf, 'finite'])
+def test_worker_timeout_exception_is_not_relabelled_as_coordinator_wait_timeout(deadline):
+    failure = TimeoutError('specific worker failure')
+    def fail(_):
+        raise failure
+    if deadline == 'finite':
+        deadline = time.monotonic()+5
+    with OrderedWorkerPool('unused', {'workers': 1}, executor=ThreadPoolExecutor(1)) as pool:
+        with pytest.raises(TimeoutError, match='specific worker failure') as caught:
+            list(pool.map([0], fail, deadline=deadline))
+    assert caught.value is failure
+
+
+def test_completion_task_deadline_ignores_old_allowances_and_accepts_none(monkeypatch):
+    import hulhe_escher.belief_value_training as training
+    monkeypatch.setitem(training._WORKER, 'design',
+        dict(completion_driven=True, data=dict(max_root_seconds=None)))
+    for task in ({}, dict(max_seconds=None, expires_at=None),
+                 dict(max_seconds=300, expires_at=-100), dict(max_seconds=0)):
+        assert training._deadline(task) == math.inf
+
+
+def test_original_task_deadline_keeps_finite_limits_and_supports_explicit_unbounded_values(monkeypatch):
+    import hulhe_escher.belief_value_training as training
+    monkeypatch.setitem(training._WORKER, 'design', dict(data=dict(max_root_seconds=30)))
+    monkeypatch.setattr(training.time, 'monotonic', lambda: 100.)
+    assert training._deadline({}) == 130.
+    assert training._deadline(dict(max_seconds=10, expires_at=105)) == 105.
+    assert training._deadline(dict(max_seconds=None, expires_at=None)) == math.inf
+    assert training._deadline(dict(max_seconds=None, expires_at=123)) == 123.
+    with pytest.raises(TimeoutError, match='No task time remains'):
+        training._deadline(dict(max_seconds=0))
 
 
 def test_split_remains_locked_when_fresh_ranges_reuse_a_flop_family():

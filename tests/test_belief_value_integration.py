@@ -10,7 +10,7 @@ from hulhe_escher.belief_value_core import boundary_target, river_teacher, solve
 from hulhe_escher.belief_value_experiment import (new_learner, save_checkpoint,
     restore_checkpoint, state_digest)
 from hulhe_escher.belief_value_preflight import fixtures
-from hulhe_escher.belief_value_protocol import specification
+from hulhe_escher.belief_value_protocol import specification, resume_specification
 from hulhe_escher.belief_value_training import atomic_pickle, fit_value
 from hulhe_escher.train import source_fingerprint
 
@@ -92,10 +92,12 @@ def test_native_curriculum_checkpoint_restores_exact_next_optimizer_updates(tmp_
             assert np.isfinite(load_example(record)[1]).all()
 
 
-def test_spawned_preflight_smoke_exercises_both_workers_and_full_hand_shapes(tmp_path, frozen_blueprint):
+@pytest.mark.parametrize('completion_driven', [False, True])
+def test_spawned_preflight_smoke_exercises_both_workers_and_full_hand_shapes(tmp_path, frozen_blueprint, completion_driven):
     from hulhe_escher.belief_value_preflight import run
-    report = run(frozen_blueprint, tmp_path/'preflight', design=specification(True),
-                 deadline=time.monotonic()+70)
+    design = resume_specification(True) if completion_driven else specification(True)
+    report = run(frozen_blueprint, tmp_path/'preflight', design=design,
+                 deadline=time.monotonic()+(-1 if completion_driven else 70))
     assert report['passed'], report
     assert report['full_concurrency'] == report['distinct_workers'] == 2
     assert report['full_replay_capacity_per_learner'] == 64

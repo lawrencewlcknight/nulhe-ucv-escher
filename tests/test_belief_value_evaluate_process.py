@@ -1,5 +1,6 @@
 """Real bounded process trees, balanced dispatch and resumable pending groups."""
 import os
+import json
 import signal
 import subprocess
 import sys
@@ -94,3 +95,31 @@ def test_one_pool_balances_comparisons_and_resume_skips_all_completed_ids(tmp_pa
             journal.close()
         journal = Journal(tmp_path, identity, resume=True)
     journal.close()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Process groups require POSIX')
+def test_frozen_target_completes_pending_holes_without_dispatching_extra_groups(tmp_path):
+    identity = dict(evaluation_mode='group_target_with_time_cap', groups_per_comparison=3)
+    journal = Journal(tmp_path, identity)
+    row = _empty(COMPARISONS[0], 1)
+    row.update(complete=True, legs=dict(candidate=[1., 1.], control=[-1., -1.]),
+               scores=dict(candidate_bb=1., control_bb=-1., delta_bb=1.))
+    journal.append('complete', row)
+    journal.append('scheduled', _empty(COMPARISONS[1], 0))
+    journal.close()
+    journal = Journal(tmp_path, identity, resume=True)
+    runner = ProcessGroupRunner('', '', '', identity, 2, time.monotonic()+20,
+                                worker_target=_fast_worker)
+    try:
+        result = runner.collect(journal, time.monotonic()+10, max_groups_per_comparison=3)
+        assert result['error'] is None
+        assert set(journal.completed) == {(kind, index) for kind in COMPARISONS for index in range(3)}
+        assert not journal.partial
+        scheduled = [json.loads(line)['value'] for line in journal.path.read_text().splitlines()
+                     if json.loads(line)['event'] == 'scheduled']
+        assert all(row['group_id'] < 3 for row in scheduled)
+        assert not any((row['comparison'], row['group_id']) == (COMPARISONS[0], 1)
+                       for row in scheduled)
+    finally:
+        runner.close(deadline=time.monotonic()+2)
+        journal.close()

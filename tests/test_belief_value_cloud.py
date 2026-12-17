@@ -77,6 +77,64 @@ def test_preparation_is_offline_64g_and_ten_hour_parallel_screen(tmp_path, monke
     assert plan['project'] == 'praxis-citron-391817' and plan['region'] == 'us-central1'
 
 
+def test_p8_resume_has_no_task_abort_timer_and_stages_pinned_recovery(tmp_path, monkeypatch):
+    from hulhe_escher.belief_value_protocol import resume_specification, RESUME_STATE_SHA256
+    monkeypatch.setattr(launcher, 'source_archive', small_archive)
+    directory = tmp_path/'resume'
+    plan = launcher.build_bundle(directory, run_name=PREFIX+'resume-test', resume_p8=True)
+    assert launcher.validate_prepared(directory) == plan
+    job = json.loads((directory/'job.json').read_text())
+    task = job['taskGroups'][0]['taskSpec']
+    assert 'maxRunDuration' not in task
+    assert '--resume-p8' in (directory/'batch.sh').read_text()
+    assert plan['recovery_source']['files']['state.pkl']['sha256'] == RESUME_STATE_SHA256
+    assert plan['max_task_seconds'] is None and plan['training_target_is_soft']
+    assert plan['evaluation_max_hours'] == 10
+    assert plan['evaluation_groups_per_comparison'] == 256
+    assert validate_specification(resume_specification()) == plan['specification']
+    calls = []
+    monkeypatch.setattr(launcher, 'verify_cloud_destination', lambda *a, **k: None)
+    monkeypatch.setattr(launcher.subprocess, 'run', lambda command, **kw: calls.append(command))
+    launcher.submit(directory)
+    for name in ('manifest.json', 'state.pkl'):
+        assert any(command[-1] == plan['uri']+'/inputs/recovery/P8/'+name for command in calls)
+    assert calls[-1][:4] == ['gcloud', 'batch', 'jobs', 'submit']
+
+
+def test_resume_cloud_passes_no_training_timer_and_explicit_migration(tmp_path, monkeypatch):
+    from hulhe_escher.train import write_json
+    root = tmp_path/'cloud'
+    monkeypatch.setattr(cloud, 'prepare_source', lambda *a: tmp_path/'P320.pkl')
+    monkeypatch.setattr(cloud, 'prepare_recovery', lambda *a: tmp_path/'P8')
+    monkeypatch.setattr(cloud, 'verify_inputs', lambda *a: None)
+    monkeypatch.setattr(cloud, 'verify_build', lambda *a: {'verified': True})
+    monkeypatch.setattr(cloud, 'storage', lambda *a: None)
+    monkeypatch.setattr(cloud, 'publish', lambda *a, **kw: None)
+    calls = []
+    def child(command, log, **kwargs):
+        calls.append((command, kwargs))
+        if 'hulhe_escher.belief_value_experiment' in command:
+            (root/'results/experiment').mkdir()
+            write_json(root/'results/experiment/report.json', dict(status='SCREEN_BUDGET_COMPLETE'))
+        return dict(returncode=0, timed_out=False)
+    monkeypatch.setattr(cloud, 'run_child', child)
+    uri = DEFAULT_BUCKET+'/'+PREFIX+'resume-test'
+    status = cloud.run_cloud(str(root), uri, uri+'/inputs', resume_p8=True)
+    assert all(kwargs['timeout'] is None for _, kwargs in calls)
+    command = calls[-1][0]
+    assert '--completion-driven' in command and '--resume-migration' in command
+    assert command[command.index('--resume')+1] == str(tmp_path/'P8')
+    assert status['status'] == 'COMPLETE' and status['evaluation_max_hours'] == 10
+
+
+def test_recovery_verification_rejects_changed_bytes_before_deserialization(tmp_path, monkeypatch):
+    def copy(*args):
+        Path(args[-1]).write_bytes(b'changed')
+    monkeypatch.setattr(cloud, 'storage', copy)
+    with pytest.raises(ValueError, match='checksum/size mismatch'):
+        cloud.prepare_recovery(tmp_path/'P8', 'gs://bucket/run/inputs')
+
+
 def test_prepared_machine_or_budget_cannot_be_silently_changed(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, 'source_archive', small_archive)
     directory = tmp_path/'bundle'
@@ -372,3 +430,121 @@ def test_turn_target_uploads_are_bounded_batches_and_skip_unchanged(tmp_path, mo
     cloud.publish(tmp_path, 'gs://bucket/run', uploaded)
     assert [len(batch) for batch in batches] == [64, 64, 2]
     assert len({str(path) for batch in batches for path in batch}) == 130
+
+
+def _dated_recovery(root, label, elapsed):
+    pointer = _recovery(root, label, ('verified recovery '+label).encode())
+    manifest = root/'experiment/recovery'/label/'manifest.json'
+    metadata = json.loads(manifest.read_text())
+    metadata['actual_active_seconds'] = elapsed
+    manifest.write_text(json.dumps(metadata))
+    return pointer
+
+
+def test_local_retention_prunes_only_after_all_uploads_and_preserves_remote_inputs_and_pointer(
+        tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{"status":"RUNNING"}')
+    pointers = {label: _dated_recovery(tmp_path, label, elapsed)
+                for label, elapsed in [('P4', 4), ('P8', 8), ('P12', 12), ('P16', 16)]}
+    pointer = tmp_path/'experiment/latest.json'
+    # Even an older captured pointer is protected in addition to the two
+    # newest verified recoveries; retaining two is a minimum, not a maximum.
+    pointer.write_text(json.dumps(pointers['P8']))
+    inputs = tmp_path/'inputs/recovery/P8/state.pkl'
+    inputs.parent.mkdir(parents=True)
+    inputs.write_bytes(b'pinned recovery input')
+    incomplete = tmp_path/'experiment/recovery/IN_PROGRESS'
+    incomplete.mkdir()
+    (incomplete/'state.pkl').write_bytes(b'not yet published')
+    remote, transfers, removals = {}, [], []
+    def transfer(command, source, uri):
+        assert command == 'cp'  # Remote recovery deletion is never permitted.
+        assert (tmp_path/'experiment/recovery/P4/state.pkl').is_file()
+        remote[uri] = Path(source).read_bytes()
+        transfers.append(uri)
+    original_remove = cloud.shutil.rmtree
+    def remove(directory, *args, **kwargs):
+        directory = Path(directory)
+        if directory.parent == tmp_path/'experiment/recovery':
+            assert transfers[-1] == 'gs://bucket/run/cloud_status.json'
+            for label in pointers:
+                for filename in ('state.pkl', 'manifest.json'):
+                    assert f'gs://bucket/run/experiment/recovery/{label}/{filename}' in remote
+            assert 'gs://bucket/run/experiment/latest.json' in remote
+            removals.append(directory.name)
+        return original_remove(directory, *args, **kwargs)
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    monkeypatch.setattr(cloud.shutil, 'rmtree', remove)
+    cloud.publish(tmp_path, 'gs://bucket/run', {}, retain_local_recoveries=2)
+    assert removals == ['P4']
+    assert {path.name for path in (tmp_path/'experiment/recovery').iterdir()} == {
+        'P8', 'P12', 'P16', 'IN_PROGRESS'}
+    assert inputs.read_bytes() == b'pinned recovery input'
+    assert json.loads(pointer.read_text()) == pointers['P8']
+    assert remote['gs://bucket/run/experiment/recovery/P4/state.pkl'] == b'verified recovery P4'
+
+
+@pytest.mark.parametrize('failed_object', [
+    'experiment/recovery/P4/state.pkl', 'experiment/recovery/P8/manifest.json',
+    'experiment/latest.json', 'analysis_manifest.json', 'cloud_status.json'])
+def test_failed_publication_never_prunes_local_recoveries(tmp_path, monkeypatch, failed_object):
+    (tmp_path/'cloud_status.json').write_text('{"status":"RUNNING"}')
+    for label, elapsed in [('P4', 4), ('P8', 8), ('P12', 12)]:
+        latest = _dated_recovery(tmp_path, label, elapsed)
+    (tmp_path/'experiment/latest.json').write_text(json.dumps(latest))
+    calls = []
+    def transfer(command, source, uri):
+        assert command == 'cp'
+        name = uri.removeprefix('gs://bucket/run/')
+        calls.append(name)
+        if name == failed_object:
+            raise RuntimeError('simulated remote transfer failure')
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    with pytest.raises(RuntimeError, match='remote transfer failure'):
+        cloud.publish(tmp_path, 'gs://bucket/run', {}, retain_local_recoveries=2)
+    assert failed_object in calls
+    for label in ('P4', 'P8', 'P12'):
+        assert (tmp_path/'experiment/recovery'/label/'state.pkl').is_file()
+        assert (tmp_path/'experiment/recovery'/label/'manifest.json').is_file()
+
+
+def test_retention_preserves_new_checkpoint_created_during_upload_and_keeps_two_old_ones(
+        tmp_path, monkeypatch):
+    (tmp_path/'cloud_status.json').write_text('{"status":"RUNNING"}')
+    for label, elapsed in [('P4', 4), ('P8', 8), ('P12', 12), ('P16', 16)]:
+        latest = _dated_recovery(tmp_path, label, elapsed)
+    pointer = tmp_path/'experiment/latest.json'
+    pointer.write_text(json.dumps(latest))
+    remote, raced = {}, False
+    def transfer(command, source, uri):
+        nonlocal raced
+        assert command == 'cp'
+        remote[uri] = Path(source).read_bytes()
+        if not raced:
+            raced = True
+            pointer.write_text(json.dumps(_dated_recovery(tmp_path, 'P20', 20)))
+    monkeypatch.setattr(cloud, 'storage', transfer)
+    uploaded = {}
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded, retain_local_recoveries=2)
+    directory = tmp_path/'experiment/recovery'
+    assert {path.name for path in directory.iterdir()} == {'P12', 'P16', 'P20'}
+    assert json.loads(pointer.read_text())['path'] == 'recovery/P20'
+    assert json.loads(remote['gs://bucket/run/experiment/latest.json'])['path'] == 'recovery/P16'
+    assert 'gs://bucket/run/experiment/recovery/P20/state.pkl' not in remote
+    cloud.publish(tmp_path, 'gs://bucket/run', uploaded, retain_local_recoveries=2)
+    assert {path.name for path in directory.iterdir()} == {'P16', 'P20'}
+    assert json.loads(remote['gs://bucket/run/experiment/latest.json'])['path'] == 'recovery/P20'
+    # Prior remote snapshots remain available after both local pruning passes.
+    assert all(f'gs://bucket/run/experiment/recovery/{label}/state.pkl' in remote
+               for label in ('P4', 'P8', 'P12', 'P16', 'P20'))
+
+
+@pytest.mark.parametrize('retained', [0, 1])
+def test_retention_refuses_fewer_than_two_verified_local_recoveries(tmp_path, monkeypatch, retained):
+    (tmp_path/'cloud_status.json').write_text('{}')
+    for label, elapsed in [('P4', 4), ('P8', 8), ('P12', 12)]:
+        _dated_recovery(tmp_path, label, elapsed)
+    monkeypatch.setattr(cloud, 'storage', lambda *args: None)
+    with pytest.raises(ValueError, match='at least two'):
+        cloud.publish(tmp_path, 'gs://bucket/run', {}, retain_local_recoveries=retained)
+    assert len(list((tmp_path/'experiment/recovery').iterdir())) == 3

@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import sys
 import hashlib
 import tempfile
@@ -11,7 +12,8 @@ import traceback
 
 from .advanced_fo2_cloud import (prepare_source, validate_locations, verify_inputs,
     storage, _log_tail)
-from .belief_value_protocol import specification, PROTOCOL, source_spec
+from .belief_value_protocol import (specification, PROTOCOL, source_spec,
+    resume_specification, resume_source_spec, RESUME_MIGRATION)
 from .checkpointing import sha256_file
 from .experiment_runtime import run_child
 from .fo2_setup import verify_build
@@ -26,7 +28,7 @@ def analytical_files(root):
              'fo2_setup.resources.json', 'experiment.resources.json', 'failed_child.json']
     base = root/'experiment'
     for pattern in ('report.json', 'specification.json', 'final_audit.json',
-                    'training.json', 'selected.json', 'resume.json',
+                    'training.json', 'selected.json', 'resume.json', 'migration.json',
                     'preflight/*.json', 'generations/*.json', 'checkpoints/*.json',
                     'evaluation/*.json', 'evaluation/*.md'):
         names.extend(str(p.relative_to(root)) for p in base.glob(pattern))
@@ -42,7 +44,7 @@ def _checked(root, path):
     return path
 
 
-def publish(root, uri, uploaded, *, final=False):
+def publish(root, uri, uploaded, *, final=False, retain_local_recoveries=None):
     """Commit exact analytical snapshots and complete verified recoveries.
 
     Recovery pointers and report bytes are captured before transfers start.
@@ -173,7 +175,7 @@ def publish(root, uri, uploaded, *, final=False):
             for pattern in ('experiment/evaluation/*.jsonl', '*.log'):
                 for path in root.glob(pattern):
                     copy_file(path)
-        manifest = dict(protocol=PROTOCOL, files=entries,
+        manifest = dict(protocol=snapshot.get('protocol', PROTOCOL), files=entries,
             excludes='models, recovery states, replay, hand journals, logs',
             snapshot_objects='Immutable SHA256-addressed bytes; path is the local analytical filename')
         data = (json.dumps(manifest, indent=2)+'\n').encode()
@@ -182,20 +184,58 @@ def publish(root, uri, uploaded, *, final=False):
         # No COMPLETE remote status can appear until every required upload,
         # including the checksummed analytical manifest, has succeeded.
         copy_bytes('cloud_status.json', live_status, force=True)
+        # A long run can create dozens of multi-GiB hourly snapshots. Keep
+        # remote recoveries permanently, but release old local copies only
+        # after every referenced state/manifest/pointer was uploaded. Never
+        # touch a new checkpoint that appeared during this publication pass.
+        if retain_local_recoveries is not None:
+            if retain_local_recoveries < 2:
+                raise ValueError('Retain at least two local verified recoveries')
+            ordered = sorted(manifests, key=lambda path: (
+                json.loads(manifests[path]).get('actual_active_seconds', 0), str(path)))
+            protected = {path.parent for path in ordered[-retain_local_recoveries:]}
+            protected.update(target for _, _, target, _ in pointers)
+            for manifest in ordered:
+                directory = manifest.parent
+                if directory not in protected and directory in published_recoveries:
+                    _checked(root, directory)
+                    shutil.rmtree(directory)
 
 
-def run_cloud(workspace, output_uri, input_uri):
+def prepare_recovery(destination, input_uri):
+    """Verify the original recovery bytes before any consumer unpickles them."""
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    source = resume_source_spec()
+    for name, record in source['files'].items():
+        path = destination/name
+        storage('cp', input_uri+'/recovery/P8/'+name, path)
+        if (path.is_symlink() or path.stat().st_size != record['bytes']
+                or sha256_file(path) != record['sha256']):
+            raise ValueError('Pinned P8 recovery checksum/size mismatch: '+name)
+    manifest = json.loads((destination/'manifest.json').read_text())
+    if (manifest.get('verified') is not True or manifest.get('label') != 'P8'
+            or manifest.get('source_fingerprint') != source['source_fingerprint']
+            or manifest.get('sha256') != source['files']['state.pkl']['sha256']):
+        raise ValueError('Unexpected pinned P8 recovery identity')
+    return destination
+
+
+def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False):
     output_uri, input_uri = validate_locations(output_uri, input_uri)
     root = Path(workspace).resolve()
     root.mkdir(parents=True, exist_ok=False)
     output = root/'results'
     output.mkdir()
-    design = specification()
+    design = resume_specification() if resume_p8 else specification()
     started = time.monotonic()
-    status = dict(protocol=PROTOCOL, status='PREPARING', output_uri=output_uri,
+    status = dict(protocol=design['protocol'], status='PREPARING', output_uri=output_uri,
         machine=design['machine'], memory_gib=64, memory_limit_gib=50,
         training_hours=48, evaluation_max_hours=10, evaluation_parallel=True,
         base_policy_read_only=True, source_sha256=design['policy_sha256'])
+    if resume_p8:
+        status.update(recovery_source=resume_source_spec(), training_target_is_soft=True,
+            evaluation_groups_per_comparison=design['evaluation']['groups_per_comparison'])
     write_json(output/'specification.json', design)
     stop, lock = threading.Event(), threading.Lock()
     uploaded = {}
@@ -208,7 +248,8 @@ def run_cloud(workspace, output_uri, input_uri):
         while not stop.wait(600):
             try:
                 with lock:
-                    publish(output, output_uri, uploaded)
+                    publish(output, output_uri, uploaded,
+                        retain_local_recoveries=2 if resume_p8 else None)
             except Exception as exc:
                 print(f'Periodic upload failed: {exc}; final publication is mandatory.', flush=True)
 
@@ -218,21 +259,27 @@ def run_cloud(workspace, output_uri, input_uri):
     final_status = 'FAILED'
     try:
         policy = prepare_source(root/'inputs', input_uri)
+        recovery = prepare_recovery(root/'inputs/recovery/P8', input_uri) if resume_p8 else None
         stage('PREPARING_FO2')
         assets = root/'fo2-assets'
         setup = run_child([sys.executable, '-m', 'hulhe_escher.fo2_setup',
-            '--assets', str(assets)], output/'fo2_setup.log', timeout=1800)
+            '--assets', str(assets)], output/'fo2_setup.log', timeout=None if resume_p8 else 1800)
         if setup['returncode'] or setup['timed_out']:
             raise RuntimeError('Fell Omen 2 setup failed before training')
         build = verify_build(assets)
-        write_json(output/'provenance.json', dict(protocol=PROTOCOL,
+        write_json(output/'provenance.json', dict(protocol=design['protocol'],
             sources=source_spec(), input_uri=input_uri, source_read_only=True,
-            full_ucv_training_state_downloaded=False, fo2_build=build))
+            full_ucv_training_state_downloaded=False, fo2_build=build,
+            auxiliary_recovery_source=resume_source_spec() if resume_p8 else None))
         stage('TRAINING_AND_SCREENING')
-        process = run_child([sys.executable, '-m', 'hulhe_escher.belief_value_experiment',
+        command = [sys.executable, '-m', 'hulhe_escher.belief_value_experiment',
             '--policy', str(policy), '--output', str(output/'experiment'),
-            '--assets', str(assets)], output/'experiment.log',
-            timeout=design['training_seconds']+design['evaluation']['max_seconds']+3600)
+            '--assets', str(assets)]
+        if resume_p8:
+            command.extend(['--resume', str(recovery), '--completion-driven',
+                '--resume-migration', RESUME_MIGRATION])
+        process = run_child(command, output/'experiment.log', timeout=None if resume_p8 else
+            design['training_seconds']+design['evaluation']['max_seconds']+3600)
         status['experiment_process'] = process
         verify_inputs(root/'inputs')
         if verify_build(assets) != build:
@@ -252,7 +299,8 @@ def run_cloud(workspace, output_uri, input_uri):
         if result.get('status') not in ('COMPLETE', 'SCREEN_COMPLETE', 'SCREEN_BUDGET_COMPLETE',
                                        'VALIDATION_REJECTED', 'DIAGNOSTIC_COMPLETE'):
             raise RuntimeError('Experiment did not produce a complete training/screen report')
-        status['evaluation_interpretation'] = 'Exploratory ten-hour screen; extension remains exploratory'
+        status['evaluation_interpretation'] = ('Exploratory screen: declared deal count or ten hours, then aggregate'
+            if resume_p8 else 'Exploratory ten-hour screen; extension remains exploratory')
         final_status = 'COMPLETE'
     except BaseException as exc:
         status.update(reason=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc())
@@ -265,7 +313,8 @@ def run_cloud(workspace, output_uri, input_uri):
             storage('cp', output/'cloud_status.json', output_uri+'/cloud_status.json')
             status['final_status'] = final_status
             stage(final_status)
-            publish(output, output_uri, uploaded, final=True)
+            publish(output, output_uri, uploaded, final=True,
+                retain_local_recoveries=2 if resume_p8 else None)
     return status
 
 
@@ -274,6 +323,7 @@ def main(argv=None):
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--output-uri', required=True)
     parser.add_argument('--input-uri', required=True)
+    parser.add_argument('--resume-p8', action='store_true')
     run_cloud(**vars(parser.parse_args(argv)))
 
 

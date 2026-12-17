@@ -20,7 +20,8 @@ def digest(path):
 
 
 def validate_manifest(manifest):
-    if manifest.get('protocol') != 'hulhe_wide_p320_belief_value48_v1':
+    if manifest.get('protocol') not in ('hulhe_wide_p320_belief_value48_v1',
+                                      'hulhe_wide_p320_belief_value48_completion_v2'):
         raise ValueError('Not a belief-value experiment analysis manifest')
     rows = manifest.get('files')
     if not isinstance(rows, list) or len(rows) > 100000:

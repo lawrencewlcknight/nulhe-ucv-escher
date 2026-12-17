@@ -2,6 +2,58 @@
 
 This experiment keeps the Wide P320 policy fixed and learns **value functions**, rather than another average-policy network. River subgame solutions supervise every compatible private hand. A second network learns the expected value immediately before the river card is dealt. Turn search can then query this network instead of repeatedly solving its downstream river games. Training positions are refreshed under the resulting search policy.
 
+## Resume the 17 December run from P8
+
+The completion-driven resume uses the verified P8 recovery from
+`hulhe-belief-value48-20261217-002307`. That job passed the memory check but its
+initial river stage reached the old twelve-hour deadline while generating
+labels. P8 preserves 4,192 completed collection episodes and the admitted
+positions, partition assignments, task seeds and learner/random state. It is a
+collection recovery, not an improved playable policy. Work after P8 must be
+repeated because it was not checkpointed.
+
+The resume pins and checks both recovery files before deserialization and
+records an explicit source/protocol migration. It preserves the learned state,
+sampling, panel quotas, solver updates, fitting configuration and validation
+criteria. The following scheduling amendments apply only to this resume:
+
+- No elapsed-time abort limits for training stages, worker tasks, preflight,
+  checkpoint verification or the cloud experiment process; no Batch task timeout.
+- Forty-eight hours remains a **soft cumulative training target**, including the
+  eight hours already saved. Initial stages, at least one refresh generation,
+  the current generation and the final audit finish even if this takes longer.
+- Recovery is saved hourly at complete-work boundaries and at completed stages.
+  Uncommitted partial batches cannot contaminate saved task counters or targets.
+  Only after confirmed cloud publication are old local recovery copies pruned;
+  at least two remain locally and all published recoveries remain in storage.
+- Evaluation uses 32 workers and stops after **256 deal groups per comparison**
+  or the shared **ten-hour cap**. This is up to 512 head-to-head hands plus
+  1,024 FO2 hands (512 per system), 1,536 total. Completed paired groups are
+  aggregated at the cap, with incomplete groups reported separately. This is
+  still an exploratory screen, not a promise of statistical significance.
+- The matched sixty-second search-decision budget remains part of the deployed
+  strategy; its normal fallback does not abort training. Correctness, memory and
+  model-quality checks remain active.
+
+Google Batch itself has a non-configurable fourteen-day running limit; omitting
+`maxRunDuration` removes our shorter limit, not Google's platform limit. See
+[Batch limits](https://docs.cloud.google.com/batch/quotas) and
+[task timeout defaults](https://docs.cloud.google.com/batch/docs/set-timeouts).
+
+Prepare and submit the resume with a new timestamp. Preparation does not launch
+compute; the second command submits the job and stages the pinned recovery
+directly between cloud-storage locations.
+
+```bash
+cd /Users/lawrenceknight/Documents/deep_cfr_v3/hulhe-ucv-escher
+RUN="hulhe-belief-value48-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_belief_value48_batch.py --resume-p8 --run-name "$RUN" --output "outputs/$RUN-launch"
+python3 tools/launch_belief_value48_batch.py --output "outputs/$RUN-launch" --submit-prepared
+```
+
+The remainder of this guide documents the original v1 experiment for provenance;
+its abort deadlines are superseded by the resume specification above.
+
 ## Resources and clocks
 
 | Item | Configuration |

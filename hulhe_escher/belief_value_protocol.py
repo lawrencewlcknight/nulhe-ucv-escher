@@ -110,9 +110,61 @@ def protocol_digest(design):
         separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+RESUME_PROTOCOL = 'hulhe_wide_p320_belief_value48_completion_v2'
+RESUME_RUN = 'hulhe-belief-value48-20261217-002307'
+RESUME_MIGRATION = 'p8-20261217-002307'
+RESUME_URI = DEFAULT_BUCKET.rstrip('/')+'/'+RESUME_RUN
+RESUME_STATE_SHA256 = 'e430cf7ae54de585ef97068af48d615a482a58a0ed8ec19277c46e3ccf679924'
+RESUME_SOURCE_FINGERPRINT = '67bd02b463ac56ac5de645042c3ee9c3f68c88f97b0f679abc99d10ed067d86f'
+RESUME_STATE_BYTES = 114893533
+RESUME_MANIFEST_SHA256 = '556e6dd6776e48271467ed5004ae764401397eacb6f5154c9883d7134934a100'
+
+
+def resume_source_spec():
+    return dict(run=RESUME_RUN, migration=RESUME_MIGRATION, checkpoint='P8',
+        source_fingerprint=RESUME_SOURCE_FINGERPRINT, source_uri=RESUME_URI,
+        files={
+            'manifest.json': dict(uri=RESUME_URI+'/experiment/recovery/P8/manifest.json',
+                sha256=RESUME_MANIFEST_SHA256, bytes=780),
+            'state.pkl': dict(uri=RESUME_URI+'/experiment/recovery/P8/state.pkl',
+                sha256=RESUME_STATE_SHA256, bytes=RESUME_STATE_BYTES)})
+
+
+def resume_specification(smoke=False):
+    """Preserve the science, finish complete work instead of aborting on clocks.
+
+    The original specification remains immutable for recovery verification.
+    The training clock is a soft target checked between complete generations;
+    collection, labels, fitting, audit and checkpoint verification finish their
+    finite work. Evaluation stops at its declared paired sample or ten hours,
+    then aggregates completed groups without aborting the experiment.
+    """
+    design = specification(smoke)
+    design.update(protocol=RESUME_PROTOCOL, completion_driven=True,
+        max_task_seconds=None,
+        completion=dict(training_target_is_soft=True, minimum_refresh_generations=1,
+            recovery_interval_seconds=3600, platform_maximum_days=14,
+            stage_boundaries_checkpointed=True,
+            finite_work='fixed panel quotas, solver iterations, fitting updates and evaluation deal groups'))
+    for key in ('river_seconds', 'boundary_seconds', 'refresh_seconds', 'final_audit_seconds'):
+        design['stages'][key] = None
+    design['stages'].update(refresh_deadline=None, refresh_until_training_deadline=False)
+    design['data']['max_root_seconds'] = None
+    design['preflight']['max_seconds'] = None
+    design['evaluation'].update(groups_per_comparison=2 if smoke else 256,
+        time_limited=True, fixed_sample=False, interpretation='exploratory_sample_or_time_limited_screen',
+        target_hands=dict(candidate_vs_advanced=4 if smoke else 512,
+            paired_fo2=8 if smoke else 1024, total=12 if smoke else 1536),
+        completion='declared deal count or shared ten-hour cap, then aggregate completed groups',
+        scoring='completed_contiguous_prefix_per_comparison',
+        extension='new explicitly declared fixed sample; retain immutable identities and prior journal')
+    return design
+
+
 def validate_specification(design, *, allow_smoke=False):
     """Production cannot silently change machine, science, or screening budget."""
-    expected = specification(bool(design.get('smoke')))
+    factory = resume_specification if design.get('completion_driven') else specification
+    expected = factory(bool(design.get('smoke')))
     if design.get('smoke') and not allow_smoke:
         raise ValueError('Smoke specification is not a production experiment')
     if deepcopy(design) != expected:

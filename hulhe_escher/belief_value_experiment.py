@@ -6,6 +6,7 @@ from copy import copy, deepcopy
 import gc
 import hashlib
 import json
+import math
 from pathlib import Path
 import pickle
 import sys
@@ -13,7 +14,8 @@ import time
 
 import numpy as np
 
-from .belief_value_protocol import specification, protocol_digest
+from .belief_value_protocol import (specification, resume_specification, protocol_digest,
+    RESUME_MIGRATION, RESUME_STATE_SHA256, RESUME_MANIFEST_SHA256, RESUME_SOURCE_FINGERPRINT)
 from .belief_value_training import (OrderedWorkerPool, FamilyPartition, atomic_pickle,
     task_seed, fit_value, load_example, value_metrics, model_gate, capture_rng, restore_rng)
 from .checkpointing import sha256_file
@@ -24,6 +26,55 @@ class ValidationRejected(RuntimeError):
     def __init__(self, stage, evidence):
         super().__init__('Value-model validation rejected '+stage)
         self.stage, self.evidence = stage, evidence
+
+
+def _migration_state_digest(state):
+    normalized = _relocate(state, state['output'], '<OUTPUT>')
+    # Saved artifacts are relative; restored artifacts are absolute. Relocation
+    # is allowed, but their identity and every other retained value must match.
+    for record in _artifact_records(normalized):
+        path = record['path']
+        if not path.startswith('<OUTPUT>/'):
+            record['path'] = '<OUTPUT>/'+path
+    for key in ('source_fingerprint', 'active_seconds', 'resume_migration'):
+        normalized.pop(key, None)
+    return state_digest(normalized)
+
+
+def _design_changes(old, new, path=''):
+    if isinstance(old, dict) and isinstance(new, dict):
+        result = []
+        for key in sorted(set(old) | set(new)):
+            result.extend(_design_changes(old.get(key), new.get(key), path+'.'+key if path else key))
+        return result
+    return [] if old == new else [dict(path=path, before=old, after=new)]
+
+
+def validate_resume_migration(manifest, payload, design, migration):
+    """Only the pinned P8 timing migration may cross a source/protocol identity."""
+    if migration != RESUME_MIGRATION or manifest.get('sha256') != RESUME_STATE_SHA256:
+        raise ValueError('Migration requires the explicitly pinned P8 recovery')
+    if (not manifest.get('verified') or manifest.get('label') != 'P8'
+            or payload.get('source_fingerprint') != RESUME_SOURCE_FINGERPRINT
+            or payload['state'].get('source_fingerprint') != RESUME_SOURCE_FINGERPRINT):
+        raise ValueError('Migration source identity or verified checkpoint differs')
+    if payload['design'] != specification(False) or design != resume_specification(False):
+        raise ValueError('Migration permits only the exact original and completion-driven specifications')
+    if payload.get('design_sha256') != protocol_digest(payload['design']):
+        raise ValueError('Migration original protocol checksum differs')
+    if not math.isclose(float(manifest['actual_active_seconds']), 28835.871987509, rel_tol=0, abs_tol=1e-6):
+        raise ValueError('Pinned P8 elapsed time differs')
+    if payload['state']['stage'] != 'river_collect' or payload['state']['generation'] != 0:
+        raise ValueError('Pinned P8 curriculum stage differs')
+    return dict(migration=migration, source_checkpoint='P8', source_state_sha256=manifest['sha256'],
+        source_fingerprint=payload['source_fingerprint'], destination_source_fingerprint=source_fingerprint(),
+        source_protocol_sha256=protocol_digest(payload['design']), destination_protocol_sha256=protocol_digest(design),
+        changes=_design_changes(payload['design'], design),
+        retained_state_sha256=_migration_state_digest(payload['state']),
+        retained_learner_digests=payload['learner_digests'],
+        retained_global_rng_sha256=state_digest(payload['rng']),
+        retained_actual_active_seconds=float(manifest['actual_active_seconds']),
+        roots_seeds_partitions_learners_rng_counters_preserved=True)
 
 
 def _artifact_records(value, visited=None):
@@ -272,14 +323,23 @@ def verify_checkpoint(directory):
     return result
 
 
-def restore_checkpoint(directory, output, design, policy_sha256):
+def restore_checkpoint(directory, output, design, policy_sha256, *, migration=None):
     directory, output = Path(directory), Path(output)
+    if migration and (migration != RESUME_MIGRATION
+            or sha256_file(directory/'manifest.json') != RESUME_MANIFEST_SHA256):
+        raise ValueError('Migration requires the pinned P8 manifest bytes and migration name')
     manifest = json.loads((directory/'manifest.json').read_text())
-    if not manifest.get('verified') or sha256_file(directory/'state.pkl') != manifest['sha256']:
+    state_sha256 = sha256_file(directory/'state.pkl')
+    if not manifest.get('verified') or state_sha256 != manifest['sha256']:
         raise ValueError('Resume requires a verified complete checkpoint')
+    if migration and state_sha256 != RESUME_STATE_SHA256:
+        raise ValueError('Migration requires the pinned P8 state bytes')
     with (directory/'state.pkl').open('rb') as handle:
         payload = pickle.load(handle)
-    if payload['design'] != design or payload['source_fingerprint'] != source_fingerprint():
+    audit = None
+    if migration:
+        audit = validate_resume_migration(manifest, payload, design, migration)
+    elif payload['design'] != design or payload['source_fingerprint'] != source_fingerprint():
         raise ValueError('Resume source or protocol differs')
     original_state = payload.pop('state')
     state = _relocate(original_state, original_state['output'], str(output))
@@ -287,6 +347,7 @@ def restore_checkpoint(directory, output, design, policy_sha256):
     state['active_seconds'] = float(manifest['actual_active_seconds'])
     if state['policy_sha256'] != policy_sha256:
         raise ValueError('Frozen P320 identity changed on resume')
+    output.mkdir(parents=True, exist_ok=True)
     for relative in list(payload['embedded_targets']):
         data = payload['embedded_targets'].pop(relative)
         path = output/relative
@@ -307,6 +368,14 @@ def restore_checkpoint(directory, output, design, policy_sha256):
             raise ValueError('Incomplete learner restoration')
         learners[kind] = learner
     restore_rng(payload['rng'])
+    if state_digest(capture_rng()) != state_digest(payload['rng']):
+        raise ValueError('Incomplete global RNG restoration')
+    if audit:
+        if _migration_state_digest(state) != audit['retained_state_sha256']:
+            raise ValueError('Migration changed retained experimental state')
+        state['source_fingerprint'] = source_fingerprint()
+        state['resume_migration'] = audit
+        write_json(output/'migration.json', audit)
     return state, learners
 
 
@@ -317,80 +386,96 @@ def _task(state, design, kind, **kwargs):
 
 
 def collect_panel(pool, state, design, quotas, *, deadline, model=None, fresh=False, progress=lambda: None):
-    """Admission depends on public position/family and deterministic trial order."""
-    partition = FamilyPartition.from_state_dict(state['partition'])
+    """Commit complete ordered batches; interrupted batches consume no task IDs."""
     if not state.get('work'):
         state['work'] = dict(type='collect', quotas=quotas,
             panels={kind: [] for kind in quotas},
             counts={kind: {split: 0 for split in wanted} for kind, wanted in quotas.items()},
             discarded={}, trials=0)
-    work = state['work']
-    if work['type'] != 'collect' or work['quotas'] != quotas:
-        raise ValueError('Resume collection work contract differs')
-    panels, counts, discarded = work['panels'], work['counts'], work['discarded']
-    while work['trials'] < design['data']['max_trials']:
+    while True:
+        work = state['work']
+        if work['type'] != 'collect' or work['quotas'] != quotas:
+            raise ValueError('Resume collection work contract differs')
+        if all(work['counts'][kind] == quotas[kind] for kind in quotas):
+            state['work'] = None
+            return work['panels'], dict(counts=work['counts'], episodes_by_status=work['discarded'],
+                acceptance='fixed_trial_order_before_teacher_outcomes', private_cards_saved=False)
+        if work['trials'] >= design['data']['max_trials']:
+            raise RuntimeError('Public panel quota unmet: '+repr(work['counts']))
         if time.monotonic() >= deadline:
             raise TimeoutError('Complete public-panel collection exceeded stage budget')
-        tasks = [_task(state, design, 'collect', model=model, expires_at=deadline,
-            max_seconds=min(design['data']['max_root_seconds'], deadline-time.monotonic()))
+        planning = dict(next_task_id=state['next_task_id'], generation=state['generation'])
+        root_cap = design['data']['max_root_seconds']
+        maximum = None if root_cap is None else min(root_cap, deadline-time.monotonic())
+        tasks = [_task(planning, design, 'collect', model=model, expires_at=deadline, max_seconds=maximum)
             for _ in range(min(pool.workers, design['data']['max_trials']-work['trials']))]
-        for result in pool.map(tasks, deadline=deadline):
-            state['completed_tasks'] += 1
+        results = list(pool.map(tasks, deadline=deadline))
+        if len(results) != len(tasks):
+            raise RuntimeError('Incomplete collection batch cannot be committed')
+        next_work = _checkpoint_container_view(work)
+        partition = FamilyPartition.from_state_dict(state['partition'])
+        retained = 0
+        for task, result in zip(tasks, results):
+            if result['task_id'] != task['id']:
+                raise ValueError('Collection task order differs')
             status = result['status']
+            discarded = next_work['discarded']
             discarded[status] = discarded.get(status, 0)+1
             for kind in quotas:
                 key = {'river': 'river_roots', 'boundary': 'boundaries', 'decision': 'turn_roots'}[kind]
                 for pbs in result[key]:
                     _, split = partition.split(pbs.board)
+                    counts = next_work['counts']
                     if split not in counts[kind] or counts[kind][split] >= quotas[kind][split]:
                         continue
                     record = partition.accept(pbs, generation=state['generation'],
                         fresh_family=fresh, allowed=quotas[kind])
                     if record is None:
                         continue
-                    panels[kind].append(dict(record, pbs=pbs, trial=result['task_id']))
+                    next_work['panels'][kind].append(dict(record, pbs=pbs, trial=result['task_id']))
                     counts[kind][split] += 1
-            # Retain turn-root values even if the river eventually folds; these
-            # are future-flop data and never enter this experiment's learners.
             for index, (pbs, target) in enumerate(result['turn_targets']):
                 destination = Path(state['output'])/'turn_targets'/f'{result["task_id"]:09d}-{index}.pkl'
                 atomic_pickle(destination, dict(pbs=pbs, target=target,
                     generation=state['generation'], boundary_sha256=None if model is None else model['sha256']))
-                state['turn_targets_retained'] += 1
-        work['trials'] += len(tasks)
-        state['partition'] = partition.state_dict()
+                retained += 1
+        # Until this point failures leave the coordinator at the previous full
+        # batch. Orphan files may be replaced by the identical seeded retry.
+        next_work['trials'] += len(tasks)
+        state.update(work=next_work, partition=partition.state_dict(),
+            next_task_id=planning['next_task_id'], completed_tasks=state['completed_tasks']+len(tasks),
+            turn_targets_retained=state['turn_targets_retained']+retained)
         progress()
-        if all(counts[kind] == quotas[kind] for kind in quotas):
-            state['work'] = None
-            return panels, dict(counts=counts, episodes_by_status=discarded,
-                acceptance='fixed_trial_order_before_teacher_outcomes', private_cards_saved=False)
-    raise RuntimeError('Public panel quota unmet: '+repr(counts))
 
 
 def generate_targets(pool, state, design, panel, kind, *, deadline, model=None, progress=lambda: None):
     root = Path(state['output'])
     if not state.get('work'):
         tasks, metadata = [], {}
+        planning = dict(next_task_id=state['next_task_id'], generation=state['generation'])
+        root_cap = design['data']['max_root_seconds']
+        maximum = None if root_cap is None else root_cap*(48 if kind == 'boundary_reference' else 1)
         for row in panel:
-            task = _task(state, design, kind, pbs=row['pbs'], model=model,
-                max_seconds=design['data']['max_root_seconds']*(48 if kind == 'boundary_reference' else 1))
+            task = _task(planning, design, kind, pbs=row['pbs'], model=model, max_seconds=maximum)
             if kind == 'boundary_recheck':
                 task['reference'] = row['reference']
             task['output'] = str(root/'targets'/f'g{state["generation"]:05d}'/f'{kind}-{task["id"]:09d}.pkl')
             tasks.append(task)
             metadata[task['id']] = {k: v for k, v in row.items() if k != 'pbs'}
         state['work'] = dict(type='targets', kind=kind, tasks=tasks, metadata=metadata, records=[], cursor=0)
+        state['next_task_id'] = planning['next_task_id']
     work = state['work']
     if work['type'] != 'targets' or work['kind'] != kind:
         raise ValueError('Resume target generation work contract differs')
     records = work['records']
     while work['cursor'] < len(work['tasks']):
-        tasks = work['tasks'][work['cursor']:work['cursor']+pool.workers]
-        for task in tasks:
-            task['expires_at'] = deadline
-        for result in pool.map(tasks, deadline=deadline):
-            state['completed_tasks'] += 1
-            records.append(dict(result, **work['metadata'][result['task_id']]))
+        tasks = [dict(task, expires_at=deadline) for task in work['tasks'][work['cursor']:work['cursor']+pool.workers]]
+        results = list(pool.map(tasks, deadline=deadline))
+        if len(results) != len(tasks) or any(result['task_id'] != task['id'] for task, result in zip(tasks, results)):
+            raise RuntimeError('Incomplete or reordered target batch cannot be committed')
+        pending = [dict(result, **work['metadata'][result['task_id']]) for result in results]
+        records.extend(pending)
+        state['completed_tasks'] += len(tasks)
         work['cursor'] += len(tasks)
         progress()
     if len(records) != len(panel):
@@ -495,6 +580,8 @@ def rollback_generation(state, learners):
     restore_rng(transaction['rng'])
     published_labels = list(state.get('checkpoint_labels', ()))
     elapsed = state.get('active_seconds')
+    recovery_clock = state.get('last_recovery_active_seconds')
+    recovery_sequence = state.get('recovery_sequence')
     previous = transaction['state']
     state.clear()
     state.update(previous)
@@ -505,16 +592,35 @@ def rollback_generation(state, learners):
         state['checkpoint_labels'] = list(dict.fromkeys(state.get('checkpoint_labels', [])+published_labels))
     if elapsed is not None:
         state['active_seconds'] = max(float(state.get('active_seconds', 0)), float(elapsed))
+    if recovery_clock is not None:
+        state['last_recovery_active_seconds'] = recovery_clock
+    if recovery_sequence is not None:
+        state['recovery_sequence'] = recovery_sequence
     return True
 
 
+def continue_refresh(state, design, *, now, soft_deadline, hard_deadline):
+    if not state['stage'].startswith('refresh'):
+        return False
+    if design.get('completion_driven'):
+        if state['stage'] != 'refresh':
+            return True  # Finish an already-started generation at any elapsed time.
+        minimum = design['completion']['minimum_refresh_generations']
+        return state['generation'] < minimum or (not design['smoke'] and now < soft_deadline)
+    return now < hard_deadline and not (design['smoke'] and state['stage'] == 'refresh' and state['generation'] >= 1)
+
+
 def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
-                   skip_evaluation=False, design=None):
-    """One 48-hour training clock, then a separate bounded 10-hour screen."""
+                   skip_evaluation=False, design=None, completion_driven=False, resume_migration=None):
+    """Run the pinned curriculum, with explicit completion-driven continuation."""
     import torch
     from .belief_value_preflight import run as preflight
     from .belief_value_core import load_value_model
-    design = specification(smoke) if design is None else deepcopy(design)
+    factory = resume_specification if completion_driven else specification
+    design = factory(smoke) if design is None else deepcopy(design)
+    completion_driven = bool(design.get('completion_driven'))
+    if resume_migration and (not completion_driven or not resume):
+        raise ValueError('An explicit migration requires --completion-driven and --resume')
     root, policy = Path(output).resolve(), Path(policy).resolve()
     root.mkdir(parents=True, exist_ok=False)
     for directory in ('checkpoints', 'generations'):
@@ -525,7 +631,10 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
     write_json(root/'specification.json', design)
     started = time.monotonic()
     if resume:
-        state, learners = restore_checkpoint(resume, root, design, digest)
+        if resume_migration:
+            state, learners = restore_checkpoint(resume, root, design, digest, migration=resume_migration)
+        else:
+            state, learners = restore_checkpoint(resume, root, design, digest)
         state['output'] = str(root)
     else:
         state = dict(output=str(root), policy_sha256=digest, source_fingerprint=source_fingerprint(),
@@ -534,19 +643,32 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
             partition=FamilyPartition(design['seed'], tuple(design['data'][name]
                 for name in ('train_roots', 'validation_roots', 'audit_roots'))).state_dict(),
             records={}, panels={}, model_versions={}, work=None,
-            river_deadline_active=float(design['stages']['river_seconds']))
+            river_deadline_active=None if completion_driven else float(design['stages']['river_seconds']))
         learners = {kind: new_learner(design, kind) for kind in ('river', 'turn_boundary')}
     previous_seconds = float(state['active_seconds'])
-    deadline = started+max(0., design['training_seconds']-previous_seconds)
-    refresh_deadline = deadline-design['stages'].get('final_audit_seconds', 120 if smoke else 3600)
+    soft_deadline = started+max(0., design['training_seconds']-previous_seconds)
+    deadline = math.inf if completion_driven else soft_deadline
+    refresh_deadline = math.inf if completion_driven else deadline-design['stages'].get('final_audit_seconds', 120 if smoke else 3600)
     report = dict(status='RUNNING', smoke=smoke, source_preserved=True,
-                  value_only=True, base_retrained=False, generations=[])
+                  value_only=True, base_retrained=False, generations=[], completion_driven=completion_driven)
+    fitting = False
+    def fit_stage(*args, **kwargs):
+        nonlocal fitting
+        # A forced recovery immediately before fitting is the clean fallback
+        # if an optimizer step fails; never serialize an unfinished fit as a
+        # resumable stage entry or add another full replay backup in memory.
+        fitting = True
+        result = checked_fit(*args, **kwargs)
+        fitting = False
+        return result
     def update_clock():
         state['active_seconds'] = previous_seconds+time.monotonic()-started
     def checkpoint(force=None):
         update_clock()
         due = [f'P{hour}' for hour in design['checkpoint_hours']
             if state['active_seconds'] >= hour*3600 and f'P{hour}' not in state['checkpoint_labels']]
+        if completion_driven and state['active_seconds']-state.get('last_recovery_active_seconds', previous_seconds) >= design['completion']['recovery_interval_seconds']:
+            due.append(f'R{state.get("recovery_sequence", 0)+1:06d}')
         if force:
             due.append(force)
         # A single actual state can cross more than one timing boundary. Publish
@@ -554,13 +676,35 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
         # that distinct earlier states were captured.
         if due:
             label = due[-1]
-            state['checkpoint_labels'].extend(due)
-            save_checkpoint(root, label, state, learners, design)
+            previous_labels = list(state['checkpoint_labels'])
+            previous_recovery = {key: state.get(key) for key in
+                ('last_recovery_active_seconds', 'recovery_sequence')}
+            state['checkpoint_labels'] = list(dict.fromkeys(previous_labels+due))
+            state['last_recovery_active_seconds'] = state['active_seconds']
+            state['recovery_sequence'] = state.get('recovery_sequence', 0)+1
+            try:
+                save_checkpoint(root, label, state, learners, design,
+                    verification_seconds=None if completion_driven else 600)
+            except BaseException:
+                state['checkpoint_labels'] = previous_labels
+                for key, value in previous_recovery.items():
+                    if value is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = value
+                raise
             update_clock()
+            state['last_recovery_active_seconds'] = state['active_seconds']
             write_json(root/'training.json', dict(actual_active_seconds=state['active_seconds'],
                 stage=state['stage'], generation=state['generation'],
                 completed_tasks=state['completed_tasks'], crossed_checkpoint_targets=due))
+    def stage_checkpoint():
+        checkpoint(f'STAGE_g{state["generation"]:05d}_{state["stage"]}' if completion_driven else None)
     try:
+        if resume_migration:
+            checkpoint('MIGRATED_P8')
+        elif completion_driven and resume:
+            checkpoint('RESUMED')
         if state['stage'] != 'training_complete':
             gate = preflight(policy, root/'preflight', design=design, deadline=deadline)
             if not gate['passed']:
@@ -575,7 +719,7 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
             workers = int(gate['selected_workers'])
             with OrderedWorkerPool(policy, design, workers=workers) as pool:
                 data = design['data']
-                stage_deadline = min(refresh_deadline, started+state['river_deadline_active']-previous_seconds)
+                stage_deadline = math.inf if completion_driven else min(refresh_deadline, started+state['river_deadline_active']-previous_seconds)
                 if state['stage'] == 'river_collect':
                     quotas = dict(river=dict(train=data['train_roots'], validation=data['validation_roots'], audit=data['audit_roots']),
                         boundary=dict(train=data['boundary_train_roots'], validation=data['boundary_validation_roots'], audit=data['boundary_audit_roots']),
@@ -583,37 +727,37 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                     state['panels'], state['initial_collection'] = collect_panel(pool, state, design, quotas,
                         deadline=stage_deadline, progress=checkpoint)
                     state['stage'] = 'river_labels'
-                    checkpoint()
+                    stage_checkpoint()
                 if state['stage'] == 'river_labels':
                     state['records']['river_anchors'] = generate_targets(pool, state, design,
                         state['panels']['river'], 'river', deadline=stage_deadline, progress=checkpoint)
                     state['teacher_gate'] = teacher_gate([row for row in state['records']['river_anchors'] if row['split'] != 'audit'], design)
                     state['stage'] = 'river_fit'
-                    checkpoint()
+                    stage_checkpoint()
                 if state['stage'] == 'river_fit':
-                    fit = checked_fit(learners['river'], state['records']['river_anchors'], design, deadline=stage_deadline)
+                    fit = fit_stage(learners['river'], state['records']['river_anchors'], design, deadline=stage_deadline)
                     state['model_versions']['river'] = _export(learners['river'], root, 'river', 0, state)
                     update_clock()
-                    state['boundary_deadline_active'] = state['active_seconds']+design['stages']['boundary_seconds']
+                    state['boundary_deadline_active'] = None if completion_driven else state['active_seconds']+design['stages']['boundary_seconds']
                     state['stage'] = 'boundary_labels'
                     write_json(root/'generations'/'g00000-river.json', dict(collection=state['initial_collection'],
                         teacher_gate=state['teacher_gate'], fitting=fit))
                     checkpoint('INITIAL_RIVER')
                 if state['stage'].startswith('boundary_'):
-                    stage_deadline = min(refresh_deadline, started+state['boundary_deadline_active']-previous_seconds)
+                    stage_deadline = math.inf if completion_driven else min(refresh_deadline, started+state['boundary_deadline_active']-previous_seconds)
                     river = state['model_versions']['river']
                     if state['stage'] == 'boundary_labels':
                         panel = [row for row in state['panels']['boundary'] if row['split'] != 'audit']
                         state['records']['boundary_anchors'] = generate_targets(pool, state, design, panel,
                             'boundary', deadline=stage_deadline, model=river, progress=checkpoint)
                         state['stage'] = 'boundary_fit'
-                        checkpoint()
+                        stage_checkpoint()
                     if state['stage'] == 'boundary_fit':
-                        state['boundary_fit'] = checked_fit(learners['turn_boundary'], state['records']['boundary_anchors'],
+                        state['boundary_fit'] = fit_stage(learners['turn_boundary'], state['records']['boundary_anchors'],
                             design, deadline=stage_deadline)
                         state['model_versions']['turn_boundary'] = _export(learners['turn_boundary'], root, 'turn_boundary', 0, state)
                         state['stage'] = 'boundary_reference'
-                        checkpoint()
+                        stage_checkpoint()
                     if state['stage'] == 'boundary_reference':
                         panel = [row for row in state['panels']['boundary'] if row['split'] == 'validation'][:data['boundary_reference_validation_roots']]
                         reference = generate_targets(pool, state, design, panel, 'boundary_reference',
@@ -625,7 +769,7 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                             raise ValidationRejected('independent_boundary_reference', checks)
                         state['reference_validation'] = validation
                         state['stage'] = 'boundary_decisions'
-                        checkpoint()
+                        stage_checkpoint()
                     if state['stage'] == 'boundary_decisions':
                         decisions = generate_targets(pool, state, design, state['panels']['decision'], 'decision_reference',
                             deadline=stage_deadline, model=state['model_versions']['turn_boundary'], progress=checkpoint)
@@ -636,9 +780,7 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                         state['stage'] = 'refresh'
                         checkpoint('INITIAL_BOUNDARY')
                 from .search_beliefs import SearchBudgetExpired
-                while state['stage'].startswith('refresh') and time.monotonic() < refresh_deadline:
-                    if smoke and state['stage'] == 'refresh' and state['generation'] >= 1:
-                        break
+                while continue_refresh(state, design, now=time.monotonic(), soft_deadline=soft_deadline, hard_deadline=refresh_deadline):
                     if state['stage'] == 'refresh':
                         # Transaction contains every learnable and stochastic value;
                         # a partial generation can be resumed, but never deployed.
@@ -657,20 +799,20 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                             state['panels']['refresh'] = panels
                             state['refresh_summary']['collection'] = collection
                             state['stage'] = 'refresh_river_labels'
-                            checkpoint()
+                            stage_checkpoint()
                         if state['stage'] == 'refresh_river_labels':
                             rivers = generate_targets(pool, state, design, state['panels']['refresh']['river'], 'river',
                                 deadline=refresh_deadline, progress=checkpoint)
                             state['records']['latest_river'] = rivers
                             teacher_gate(rivers, design)
                             state['stage'] = 'refresh_river_fit'
-                            checkpoint()
+                            stage_checkpoint()
                         if state['stage'] == 'refresh_river_fit':
-                            state['refresh_summary']['river_fitting'] = checked_fit(learners['river'], state['records']['latest_river'],
+                            state['refresh_summary']['river_fitting'] = fit_stage(learners['river'], state['records']['latest_river'],
                                 design, deadline=refresh_deadline, anchors=_split(state['records']['river_anchors'], 'train'), refresh=True)
                             state['pending_river'] = _export(learners['river'], root, 'river', state['generation'], state)
                             state['stage'] = 'refresh_boundary_labels'
-                            checkpoint()
+                            stage_checkpoint()
                         if state['stage'] == 'refresh_boundary_labels':
                             # Old boundary labels are never mixed with the refreshed
                             # river model: re-label the fixed anchor positions too.
@@ -682,13 +824,13 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                             state['records']['latest_boundary'] = boundaries[:fresh_count]
                             state['records']['refreshed_boundary_anchors'] = boundaries[fresh_count:]
                             state['stage'] = 'refresh_boundary_fit'
-                            checkpoint()
+                            stage_checkpoint()
                         if state['stage'] == 'refresh_boundary_fit':
-                            state['refresh_summary']['boundary_fitting'] = checked_fit(learners['turn_boundary'],
+                            state['refresh_summary']['boundary_fitting'] = fit_stage(learners['turn_boundary'],
                                 state['records']['latest_boundary'], design, deadline=refresh_deadline,
                                 anchors=state['records']['refreshed_boundary_anchors'], refresh=True)
                             state['stage'] = 'refresh_reference'
-                            checkpoint()
+                            stage_checkpoint()
                         if state['stage'] == 'refresh_reference':
                             panel = []
                             for row in state['records']['boundary_reference_validation']:
@@ -711,21 +853,24 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                             state['stage'] = 'refresh'
                             report['generations'].append(summary)
                             write_json(root/'generations'/f'g{state["generation"]:05d}.json', summary)
-                            checkpoint()
+                            stage_checkpoint()
                     except (TimeoutError, SearchBudgetExpired):
+                        if completion_driven:
+                            raise
                         report['incomplete_generation'] = state['generation']
                         rollback_generation(state, learners)
                         break
                     except Exception:
-                        rollback_generation(state, learners)
+                        if not completion_driven:
+                            rollback_generation(state, learners)
                         raise
                 if state.get('transaction'):
                     report['incomplete_generation'] = state['generation']
                     rollback_generation(state, learners)
                 state['stage'] = 'final_audit'
                 checkpoint('PRE_AUDIT')
-            # A timeout tears down the collection pool. Final audit uses a fresh
-            # bounded pool and fits within the reserve inside the original clock.
+            # Final audit uses a fresh pool. Timed runs reserve this work inside
+            # their clock; completion-driven runs finish the entire audit.
             with OrderedWorkerPool(policy, design, workers=workers) as audit_pool:
                 river_audit = value_metrics(learners['river'].freeze(), [load_example(row)
                     for row in _split(state['records']['river_anchors'], 'audit')])
@@ -755,9 +900,13 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
             report['evaluation'] = evaluate(policy, candidate['path'], root/'evaluation', assets=assets,
                 workers=design['evaluation']['workers'], max_seconds=design['evaluation']['max_seconds'],
                 smoke=smoke, seed=design['evaluation']['seed'],
-                candidate_config={'turn_iterations': design['data']['turn_iterations']})
+                candidate_config={'turn_iterations': design['data']['turn_iterations']},
+                **({'groups_per_comparison': design['evaluation']['groups_per_comparison']} if completion_driven else {}))
         evaluation = report.get('evaluation', {})
-        evaluation_failed = bool(evaluation.get('error')) or evaluation.get('within_total_budget') is False
+        # Completion mode stops deal collection at its cap, then finishes
+        # aggregation. Reporting overhead beyond that cap is not a failed run.
+        evaluation_failed = bool(evaluation.get('error')) or (
+            not completion_driven and evaluation.get('within_total_budget') is False)
         report.update(status='FAILED' if evaluation_failed else 'COMPLETE', actual_active_seconds=state['active_seconds'],
             completed_generations=state['generation'], turn_targets_retained=state['turn_targets_retained'])
         write_json(root/'report.json', report)
@@ -772,6 +921,16 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
         write_json(root/'report.json', report)
         return report
     except Exception as error:
+        unfinished_fit = fitting or state['stage'] in (
+            'river_fit', 'boundary_fit', 'refresh_river_fit', 'refresh_boundary_fit')
+        if completion_driven and not unfinished_fit:
+            try:
+                checkpoint('ERROR')
+                report['error_recovery'] = dict(path='latest.json', state='last_complete_batch')
+            except Exception as recovery_error:
+                report['error_recovery'] = dict(path='latest.json', recovery_error=str(recovery_error))
+        elif completion_driven:
+            report['error_recovery'] = dict(path='latest.json', state='verified_stage_before_unfinished_fit')
         report.update(status='FAILED', error_type=type(error).__name__, reason=str(error))
         write_json(root/'report.json', report)
         raise
@@ -789,6 +948,8 @@ def main():
     parser.add_argument('--output')
     parser.add_argument('--assets')
     parser.add_argument('--resume')
+    parser.add_argument('--completion-driven', action='store_true')
+    parser.add_argument('--resume-migration', choices=[RESUME_MIGRATION])
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--skip-evaluation', action='store_true')
     parser.add_argument('--verify-checkpoint')

@@ -1,8 +1,8 @@
-"""Time-bounded exploratory comparisons of frozen belief-value and advanced search.
+"""Paired exploratory comparisons of frozen belief-value and advanced search.
 
-There is one evaluation clock, including startup and shutdown, and no pilot or
-fixed minimum sample. Results use the contiguous completed group prefix of each
-comparison. Time censoring and optional continuation preclude confirmatory claims.
+There is one clock including startup and shutdown. An optional predeclared group
+target can finish a run earlier. Interrupted results use only the contiguous
+completed prefix, with exact pending identities kept for resume.
 """
 from __future__ import annotations
 
@@ -155,15 +155,28 @@ def _validate_complete(row):
     return expected
 
 
-def summarize_groups(rows, partial=(), *, seconds=0.):
+def _validate_group_target(value):
+    if type(value) is not int or value < 1:
+        raise ValueError('Evaluation requires a positive integer groups_per_comparison')
+    return value
+
+
+def summarize_groups(rows, partial=(), *, seconds=0., groups_per_comparison=None):
     """Descriptive 95% group-clustered intervals, only for complete prefixes."""
+    targeted = groups_per_comparison is not None
+    if targeted:
+        _validate_group_target(groups_per_comparison)
     complete = {}
     for row in rows:
         key = _key(row)
+        if targeted and key[1] >= groups_per_comparison:
+            raise ValueError('Group lies outside the frozen fixed sample')
         if key in complete:
             raise ValueError('Duplicate complete group identity')
         _validate_complete(row)
         complete[key] = row
+    sample_complete = (all((kind, index) in complete for kind in COMPARISONS
+                           for index in range(groups_per_comparison)) if targeted else None)
     results = {}
     for comparison in COMPARISONS:
         prefix = []
@@ -177,7 +190,10 @@ def summarize_groups(rows, partial=(), *, seconds=0.):
                 value = estimate([row['scores'][endpoint] for row in prefix], alpha=.05, complete=False)
                 value.update(confirmatory=False, conclusion='descriptive_exploratory',
                     degenerate_observed_variance=value['standard_error_bb100'] == 0.,
-                    interval_caveat='Nominal 95% Student interval; time censoring and optional continuation can invalidate coverage. Zero observed variance does not establish zero population uncertainty.')
+                    interval_caveat=('Nominal 95% Student interval for independent paired groups. '
+                        'Inference requires the complete predeclared sample; an interrupted prefix can be biased. '
+                        'Zero observed variance does not establish zero population uncertainty.' if sample_complete else
+                        'Nominal 95% Student interval; time censoring and optional continuation can invalidate coverage. Zero observed variance does not establish zero population uncertainty.'))
             else:
                 value = dict(bb_per_100=100*prefix[0]['scores'][endpoint] if prefix else None,
                     interval=None, confidence=.95, observations=[len(prefix)],
@@ -198,14 +214,23 @@ def summarize_groups(rows, partial=(), *, seconds=0.):
                 fallback_percent=100*stats.get('fallback_decisions', 0)/n if n else None)
         results[comparison] = dict(endpoints=estimates, prefix_groups=len(prefix),
             completed_groups=len(all_rows), excluded_beyond_prefix=len(all_rows)-len(prefix),
+            target_groups=groups_per_comparison,
+            target_hands=(groups_per_comparison*(4 if comparison == 'paired_fo2' else 2)
+                          if targeted else None),
             next_prefix_group_id=len(prefix), completed_hands=(4 if comparison == 'paired_fo2' else 2)*len(all_rows),
             prefix_hands=(4 if comparison == 'paired_fo2' else 2)*len(prefix),
             diagnostics=diagnostics, coverage=coverage, decision_seconds=timings,
             censored_group_ids=sorted({_key(r)[1] for r in partial if _key(r)[0] == comparison and _key(r) not in complete}),
             completed_groups_per_second=len(all_rows)/seconds if seconds > 0 else None)
     return dict(schema=SCHEMA, exploratory=True, confirmatory=False, comparisons=results,
+        evaluation_mode='group_target_with_time_cap' if targeted else 'time_limited',
+        fixed_sample=bool(sample_complete),
+        groups_per_comparison=groups_per_comparison, sample_complete=sample_complete,
+        target_hands=sum(result['target_hands'] for result in results.values()) if targeted else None,
         selection_rule='Contiguous complete prefix from group 0, separately for each comparison; all other completions retained for continuation.',
-        inference='Time-censored first-stage exploration. Positive results do not prove general search improvement. Any result-selected follow-up needs an independently seeded frozen confirmation; continued nominal intervals are not sequential significance tests.')
+        inference=('Completed predeclared group target. Positive results do not prove general search improvement. '
+            'Any result-selected follow-up needs an independently seeded frozen confirmation.' if sample_complete else
+            'Time-censored first-stage exploration. Positive results do not prove general search improvement. Any result-selected follow-up needs an independently seeded frozen confirmation; continued nominal intervals are not sequential significance tests.'))
 
 
 def _hash(value):
@@ -262,6 +287,9 @@ class Journal:
         if kind not in ('scheduled', 'partial', 'complete', 'censored'):
             return
         key = _key(value)
+        target = self.identity.get('groups_per_comparison')
+        if target is not None and key[1] >= target:
+            raise ValueError('Group lies outside the frozen fixed sample')
         if kind == 'complete':
             if key in self.completed:
                 raise ValueError('Duplicate complete group in journal')
@@ -381,6 +409,8 @@ class ProcessGroupRunner:
             raise
 
     def collect(self, journal, deadline, *, max_groups_per_comparison=None):
+        if max_groups_per_comparison is not None:
+            _validate_group_target(max_groups_per_comparison)
         started = time.monotonic()
         pending, next_ids = {}, {c: 0 for c in COMPARISONS}
         turn, error, ready = 0, None, set()
@@ -504,32 +534,39 @@ def _frozen_identity(policy, candidate, assets, candidate_config, control_config
 
 def run(policy, candidate, output, *, assets, workers=32, max_seconds=36000,
         resume=False, smoke=False, candidate_config=None, control_config=None,
-        seed=SEED):
+        seed=SEED, groups_per_comparison=None):
     """Evaluate only; the caller must finish fitting before calling this API.
 
-    Resuming grants a new explicitly requested stage budget, retains all prior
-    completions, and retries exact pending identities. It never turns this
-    exploratory sample into a confirmatory one.
+    A positive group target stops the run early if both comparisons finish it;
+    the total clock still includes startup, cleanup and reporting. Resumes grant
+    a new stage budget while retaining the same target and pending identities.
     """
     started = time.monotonic()
     if type(workers) is not int or workers < 1 or workers > 32:
         raise ValueError('Use 1..32 dedicated evaluation workers')
-    if not math.isfinite(max_seconds) or not 0 < max_seconds <= 36000:
+    targeted = groups_per_comparison is not None
+    if targeted:
+        _validate_group_target(groups_per_comparison)
+    if max_seconds is None or not math.isfinite(max_seconds) or not 0 < max_seconds <= 36000:
         raise ValueError('The shared evaluation budget must be in (0,36000] seconds')
     group_streams(seed, COMPARISONS[0], 0)
-    total_deadline = started+max_seconds
     if smoke:
         max_seconds = min(max_seconds, 60.)
-        total_deadline = started+max_seconds
+    total_deadline = started+max_seconds
     reserve = min(10. if smoke else 60., max_seconds*.2)
     work_deadline = total_deadline-reserve
     identity = _frozen_identity(policy, candidate, assets, candidate_config, control_config, seed, smoke)
+    identity.update(evaluation_mode='group_target_with_time_cap' if targeted else 'time_limited',
+        groups_per_comparison=groups_per_comparison,
+        stage='exploratory_time_censored',
+        completion_rule='group_target_or_total_clock' if targeted else 'total_clock')
     journal = Journal(output, identity, resume=resume)
     runner, collection, failure = None, {}, None
     prepared = time.monotonic()
     previous_seconds = journal.elapsed_seconds
     previous_count = len(journal.completed)
     journal.append('stage_start', dict(max_seconds=max_seconds, workers=workers,
+        evaluation_mode=identity['evaluation_mode'], groups_per_comparison=groups_per_comparison,
         previous_groups=previous_count, resume=bool(resume), started_unix=time.time(),
         teardown_summary_reserve_seconds=reserve))
     previous_handlers = {}
@@ -539,10 +576,12 @@ def run(policy, candidate, output, *, assets, workers=32, max_seconds=36000,
         for number in (signal.SIGTERM, signal.SIGINT):
             previous_handlers[number] = signal.signal(number, interrupt)
     try:
-        if time.monotonic() < work_deadline:
+        remaining_work = (not targeted or any((kind, index) not in journal.completed
+            for kind in COMPARISONS for index in range(groups_per_comparison)))
+        if remaining_work and time.monotonic() < work_deadline:
             runner = ProcessGroupRunner(policy, candidate, assets, identity, workers, work_deadline)
             collection = runner.collect(journal, work_deadline,
-                max_groups_per_comparison=2 if smoke else None)
+                max_groups_per_comparison=groups_per_comparison if targeted else (2 if smoke else None))
     except Exception:
         failure = traceback.format_exc()
     finally:
@@ -557,17 +596,23 @@ def run(policy, candidate, output, *, assets, workers=32, max_seconds=36000,
             for number, handler in previous_handlers.items():
                 signal.signal(number, handler)
     summary = summarize_groups(list(journal.completed.values()), list(journal.partial.values()),
-        seconds=previous_seconds+time.monotonic()-started)
+        seconds=previous_seconds+time.monotonic()-started, groups_per_comparison=groups_per_comparison)
     summary.update(identity_sha256=journal.identity_hash, resumed=bool(resume),
         workers=workers, new_completed_groups=len(journal.completed)-previous_count,
         max_seconds=max_seconds, collection=collection, error=failure or collection.get('error'),
+        completion_rule=identity['completion_rule'],
         coordinator_startup_seconds=prepared-started,
         shutdown_seconds=time.monotonic()-shutdown_started,
         partial_groups=list(journal.partial.values()),
         continuation='Resume with identical policy/model/config/FO2/source hashes. Pending IDs are retried with original streams; completed IDs are never rerun.')
+    summary['status'] = ('FAILED' if summary['error'] else
+                         'SAMPLE_COMPLETE' if summary['sample_complete'] else 'STAGE_COMPLETE')
+    summary['stopped_reason'] = ('error' if summary['error'] else
+        'group_target_reached' if summary['sample_complete'] else 'time_limit_or_stage_end')
     summary['total_seconds'] = time.monotonic()-started
     summary['cumulative_seconds'] = previous_seconds+summary['total_seconds']
-    summary['stage_groups_per_second'] = summary['new_completed_groups']/summary['total_seconds']
+    summary['stage_groups_per_second'] = (summary['new_completed_groups']/summary['total_seconds']
+                                         if summary['total_seconds'] > 0 else None)
     summary['within_total_budget'] = summary['total_seconds'] <= max_seconds
     _write_json(Path(output)/'summary.json', summary)
     journal.append('stage_end', dict(total_seconds=time.monotonic()-started,

@@ -7,6 +7,7 @@ smoke is explicitly a smaller plumbing check and cannot certify VM headroom.
 from __future__ import annotations
 
 import os
+import math
 from pathlib import Path
 import threading
 import time
@@ -142,7 +143,11 @@ def run(policy, output, *, design, deadline):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
-    stop = min(deadline, started+design['preflight']['max_seconds'])
+    completion_driven = bool(design.get('completion_driven'))
+    allowance = design['preflight']['max_seconds']
+    stop = (math.inf if completion_driven else min(
+        math.inf if deadline is None else deadline,
+        math.inf if allowance is None else started+allowance))
     torch.set_num_threads(1)
     oracle = native_oracle()
     write_json(output/'native_oracle.json', oracle)
@@ -199,7 +204,8 @@ def run(policy, output, *, design, deadline):
             if remaining <= 0:
                 raise TimeoutError('No time remains for full recovery verification')
             checkpoint = save_checkpoint(output, 'PREFLIGHT', checkpoint_state, learners, design,
-                verification_seconds=min(600., remaining), phase_callback=resources.phase)
+                verification_seconds=None if completion_driven or remaining == math.inf else min(600., remaining),
+                phase_callback=resources.phase)
             if time.monotonic() >= stop:
                 raise TimeoutError('Actual recovery verification exceeded preflight allowance')
             resources.phase('workers_shutdown')
@@ -265,7 +271,8 @@ def run(policy, output, *, design, deadline):
               max(resource['peak_process_tree_rss_bytes'], resource['peak_host_unavailable_bytes']) <= limit)
     selected_workers = min(worker_measurements, key=lambda row: row['seconds'])['workers']
     selected_threads = min(thread_measurements, key=lambda row: row['seconds'])['threads']
-    report = dict(passed=bool(passed), smoke=design['smoke'], native_oracle=oracle,
+    report = dict(passed=bool(passed), smoke=design['smoke'], completion_driven=completion_driven,
+        native_oracle=oracle,
         memory=resource, memory_limit_bytes=limit, full_concurrency=concurrency,
         distinct_workers=distinct_workers, full_replay_capacity_per_learner=capacity,
         checkpoint_copy_and_serialization_exercised=True,

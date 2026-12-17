@@ -8,11 +8,12 @@ a trajectory. Held-out flop families cannot enter either value replay.
 from __future__ import annotations
 
 from collections import OrderedDict
-from concurrent.futures import ProcessPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import ProcessPoolExecutor, wait
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
+import math
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -98,14 +99,18 @@ class OrderedWorkerPool:
                 if queue:
                     # Waiting for the first task rather than the first finished
                     # future makes replay ordering independent of scheduling.
-                    remaining = None if deadline is None else deadline-time.monotonic()
+                    remaining = (None if deadline is None or deadline == math.inf
+                                 else deadline-time.monotonic())
                     if remaining is not None and remaining <= 0:
                         raise TimeoutError('Public worker stage deadline exceeded')
                     future = queue.pop(0)
-                    try:
-                        yield future.result(timeout=remaining)
-                    except FutureTimeout as error:
-                        raise TimeoutError('Public worker task exceeded stage deadline') from error
+                    # concurrent.futures.TimeoutError aliases the worker's
+                    # built-in TimeoutError. Wait separately so an actual
+                    # worker failure retains its identity and original cause.
+                    completed, _ = wait((future,), timeout=remaining)
+                    if not completed:
+                        raise TimeoutError('Public worker task exceeded stage deadline')
+                    yield future.result()
         except BaseException:
             for future in queue:
                 future.cancel()
@@ -343,10 +348,21 @@ class _AnchoredReplay:
 
 
 def _deadline(task):
-    remaining = float(task.get('max_seconds', _WORKER['design']['data']['max_root_seconds']))
+    design = _WORKER['design']
+    if design.get('completion_driven'):
+        # Pending tasks recovered from the former time-limited run may still
+        # carry its absolute deadline or per-root allowance. Neither applies
+        # to a completion-driven continuation.
+        return math.inf
+    allowance = task.get('max_seconds', design['data']['max_root_seconds'])
+    remaining = math.inf if allowance is None else float(allowance)
+    expires = task.get('expires_at')
+    expires = math.inf if expires is None else float(expires)
+    if math.isnan(remaining) or math.isnan(expires):
+        raise ValueError('Task time bounds cannot be NaN')
     if remaining <= 0:
         raise TimeoutError('No task time remains')
-    return min(time.monotonic()+remaining, float(task.get('expires_at', float('inf'))))
+    return min(time.monotonic()+remaining, expires)
 
 
 def execute_task(task):

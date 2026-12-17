@@ -32,7 +32,7 @@ def run_child(command, log, *, timeout, cwd=None, env=None):
                     pass  # Normal child/worker exit between poll and memory sampling.
                 except (psutil.AccessDenied, PermissionError):
                     monitoring_available = False
-                if time.monotonic()-started >= timeout:
+                if timeout is not None and time.monotonic()-started >= timeout:
                     timed_out = True
                     break
                 time.sleep(.5)

@@ -141,6 +141,24 @@ def test_summary_only_scores_complete_prefix_and_reports_censoring():
         summarize_groups([partial])
 
 
+def test_group_target_reports_hand_counts_and_fixed_sample_only_when_complete():
+    rows = [group(kind, index) for kind in COMPARISONS for index in range(3)]
+    censored = summarize_groups(rows[:-1], groups_per_comparison=3)
+    assert censored['sample_complete'] is False
+    assert censored['fixed_sample'] is False
+    assert censored['target_hands'] == 18
+    assert censored['comparisons'][COMPARISONS[0]]['target_hands'] == 6
+    assert censored['comparisons'][COMPARISONS[1]]['target_hands'] == 12
+    assert 'Time-censored' in censored['inference']
+    finished = summarize_groups(rows, groups_per_comparison=3)
+    assert finished['sample_complete'] and finished['fixed_sample']
+    assert not finished['confirmatory']
+    assert all(row['prefix_groups'] == row['target_groups'] == 3
+               for row in finished['comparisons'].values())
+    with pytest.raises(ValueError, match='outside'):
+        summarize_groups(rows, groups_per_comparison=2)
+
+
 def test_partial_group_preserves_completed_legs_without_scoring_them():
     ticks = iter([0.]*23+[10.]*100)
     row = group(COMPARISONS[1], deadline=5., clock=lambda: next(ticks))
@@ -234,7 +252,8 @@ def test_run_has_one_total_clock_including_startup_shutdown_and_summary(tmp_path
     assert result['new_completed_groups'] == 2
     assert (tmp_path/'summary.json').exists()
     assert result['confirmatory'] is False
-    journal = module.Journal(tmp_path, {'immutable': 1}, resume=True)
+    identity = json.loads((tmp_path/'frozen.json').read_text())['identity']
+    journal = module.Journal(tmp_path, identity, resume=True)
     assert journal.elapsed_seconds == 90.
     journal.close()
 
@@ -245,6 +264,91 @@ def test_budget_cannot_exceed_ten_hours_or_32_workers(tmp_path):
         run('', '', tmp_path, assets='', max_seconds=36001)
     with pytest.raises(ValueError, match='32'):
         run('', '', tmp_path, assets='', workers=33)
+    with pytest.raises(ValueError, match='36000'):
+        run('', '', tmp_path, assets='', max_seconds=None, groups_per_comparison=256)
+
+
+@pytest.mark.parametrize('target', [0, -1, 1.5, True, float('inf')])
+def test_group_target_must_be_a_positive_integer(tmp_path, target):
+    from hulhe_escher.belief_value_evaluate import run
+    with pytest.raises(ValueError, match='positive integer'):
+        run('', '', tmp_path, assets='', groups_per_comparison=target)
+
+
+def test_run_stops_at_target_and_resume_freezes_count_without_starting_more_workers(tmp_path, monkeypatch):
+    from hulhe_escher import belief_value_evaluate as module
+    ticks = SimpleNamespace(now=0.)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(
+        monotonic=lambda: ticks.now, time=lambda: ticks.now))
+    monkeypatch.setattr(module, '_frozen_identity', lambda *args: {'frozen': 1})
+    starts = []
+    class Runner:
+        def __init__(self, *args):
+            starts.append(args[-1])
+        def collect(self, journal, deadline, *, max_groups_per_comparison):
+            assert deadline == 80.
+            assert max_groups_per_comparison == 2
+            for kind in COMPARISONS:
+                for index in range(max_groups_per_comparison):
+                    journal.append('complete', group(kind, index))
+            ticks.now += 5.
+            return {'error': None}
+        def close(self, *, deadline):
+            assert deadline <= 90.
+            ticks.now += 1.
+    monkeypatch.setattr(module, 'ProcessGroupRunner', Runner)
+    result = module.run('', '', tmp_path, assets='', max_seconds=100., groups_per_comparison=2)
+    assert starts == [80.]
+    assert result['total_seconds'] == 6.
+    assert result['status'] == 'SAMPLE_COMPLETE'
+    assert result['stopped_reason'] == 'group_target_reached'
+    assert result['sample_complete'] and result['fixed_sample']
+    assert result['target_hands'] == 12 and result['within_total_budget']
+    resumed = module.run('', '', tmp_path, assets='', max_seconds=100.,
+        groups_per_comparison=2, resume=True)
+    assert starts == [80.]  # No policy/Java startup for an already complete sample.
+    assert resumed['sample_complete'] and resumed['new_completed_groups'] == 0
+    for target in (3, None):
+        with pytest.raises(ValueError, match='identity differs'):
+            module.run('', '', tmp_path, assets='', max_seconds=100.,
+                groups_per_comparison=target, resume=True)
+    identity = json.loads((tmp_path/'frozen.json').read_text())['identity']
+    journal = Journal(tmp_path, identity, resume=True)
+    with pytest.raises(ValueError, match='outside'):
+        journal.append('scheduled', dict(comparison=COMPARISONS[0], group_id=2))
+    journal.close()
+
+
+def test_time_cap_still_aggregates_completed_prefix_when_group_target_is_unfinished(tmp_path, monkeypatch):
+    from hulhe_escher import belief_value_evaluate as module
+    ticks = SimpleNamespace(now=0.)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(
+        monotonic=lambda: ticks.now, time=lambda: ticks.now))
+    monkeypatch.setattr(module, '_frozen_identity', lambda *args: {'frozen': 2})
+    class Runner:
+        def __init__(self, *args):
+            assert args[-1] == 80.
+        def collect(self, journal, deadline, *, max_groups_per_comparison):
+            assert max_groups_per_comparison == 256
+            for kind in COMPARISONS:
+                journal.append('complete', group(kind))
+            pending = dict(comparison=COMPARISONS[1], group_id=1, complete=False)
+            journal.append('scheduled', pending)
+            journal.append('censored', pending)
+            ticks.now = deadline
+            return {'error': None, 'censored_groups': 1}
+        def close(self, *, deadline):
+            ticks.now = deadline
+    monkeypatch.setattr(module, 'ProcessGroupRunner', Runner)
+    result = module.run('', '', tmp_path, assets='', max_seconds=100., groups_per_comparison=256)
+    assert result['total_seconds'] == 90. and result['within_total_budget']
+    assert result['target_hands'] == 1536
+    assert result['status'] == 'STAGE_COMPLETE' and result['error'] is None
+    assert result['sample_complete'] is False and result['fixed_sample'] is False
+    assert result['comparisons'][COMPARISONS[0]]['prefix_groups'] == 1
+    assert result['comparisons'][COMPARISONS[1]]['censored_group_ids'] == [1]
+    assert result['completion_rule'] == 'group_target_or_total_clock'
+    assert result['partial_groups'] and not result['confirmatory']
 
 
 def test_coordinator_sigterm_runs_bounded_cleanup_and_restores_signal_handlers(tmp_path, monkeypatch):
