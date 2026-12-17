@@ -103,6 +103,9 @@ def test_spawned_preflight_smoke_exercises_both_workers_and_full_hand_shapes(tmp
     assert report['checkpoint_actual_writer_and_fresh_verifier']
     assert report['checkpoint_rollback_learner_states'] and report['optimizer_states_initialized']
     assert report['checkpoint_verification']['model_optimizer_replay_rng_exact']
+    for phase in ('rollback_snapshot', 'production_workers', 'checkpoint_prepare',
+                  'checkpoint_serialize', 'checkpoint_verify', 'checkpoint_publish'):
+        assert report['memory']['phases'][phase]['samples'] > 0
     assert report['native_oracle']['zero_own_reach_preserved']
     assert report['selected_workers'] in (1, 2)
     assert not report['production_memory_certified']

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from copy import deepcopy
+from copy import copy, deepcopy
+import gc
 import hashlib
 import json
 from pathlib import Path
@@ -53,6 +54,67 @@ def _relocate(value, old, new):
     return value
 
 
+def _checkpoint_container_view(value, memo=None):
+    """Copy writable metadata while borrowing paused array/tensor storage.
+
+    Only the local containers are changed when artifact paths are relativized.
+    Public beliefs and numeric payloads remain read-only for the entire
+    synchronous save. Preserving aliases avoids duplicating shared task models.
+    """
+    memo = {} if memo is None else memo
+    identity = id(value)
+    if identity in memo:
+        return memo[identity]
+    if isinstance(value, dict):
+        result = copy(value)
+        memo[identity] = result
+        for key, child in value.items():
+            result[key] = _checkpoint_container_view(child, memo)
+        return result
+    if isinstance(value, list):
+        result = []
+        memo[identity] = result
+        result.extend(_checkpoint_container_view(child, memo) for child in value)
+        return result
+    if isinstance(value, tuple):
+        result = tuple(_checkpoint_container_view(child, memo) for child in value)
+        memo[identity] = result
+        return result
+    if isinstance(value, set):
+        result = set(value)
+        memo[identity] = result
+        return result
+    return value
+
+
+def _borrow_replay_arrays(value, visited=None):
+    """Stream owned rollback replay tensors as zero-copy protocol-5 arrays.
+
+    Ordinary pickle of each torch tensor materializes a storage byte string.
+    NumPy's protocol-5 buffer path writes the same replay bytes directly. This
+    transforms only copied containers, never the rollback snapshot itself.
+    """
+    import torch
+    visited = set() if visited is None else visited
+    if not isinstance(value, (dict, list, tuple)) or id(value) in visited:
+        return
+    visited.add(id(value))
+    if isinstance(value, dict):
+        replay = value.get('replay')
+        if isinstance(replay, dict) and isinstance(replay.get('records'), list):
+            for row in replay['records']:
+                for key, array in row.items():
+                    if torch.is_tensor(array):
+                        if array.device.type != 'cpu':
+                            raise ValueError('Checkpoint replay must reside on CPU')
+                        row[key] = array.detach().numpy()
+        children = value.values()
+    else:
+        children = value
+    for child in children:
+        _borrow_replay_arrays(child, visited)
+
+
 def new_learner(design, kind):
     from .belief_value_core import ValueLearner
     network = design['network']
@@ -71,7 +133,10 @@ def state_digest(value):
             item = item.detach().cpu().numpy()
         if isinstance(item, np.ndarray):
             digest.update(b'array'); digest.update(str(item.dtype).encode())
-            digest.update(repr(item.shape).encode()); digest.update(item.tobytes())
+            digest.update(repr(item.shape).encode())
+            # Hash contiguous payloads through their buffer without allocating
+            # another bytes object for a replay row or full optimizer tensor.
+            digest.update(memoryview(item).cast('B') if item.flags.c_contiguous else item.tobytes())
         elif isinstance(item, dict):
             digest.update(b'dict')
             for key in sorted(item, key=repr):
@@ -92,15 +157,19 @@ def state_digest(value):
     return digest.hexdigest()
 
 
-def save_checkpoint(root, label, state, learners, design, *, verify=True, verification_seconds=600):
+def save_checkpoint(root, label, state, learners, design, *, verify=True, verification_seconds=600,
+                    phase_callback=None):
     """Self-contained state; completion manifest is published only after verify."""
     from .experiment_runtime import run_child
+    phase = phase_callback or (lambda _: None)
+    phase('checkpoint_prepare')
     started = time.monotonic()
     root = Path(root)
     (root/'checkpoints').mkdir(parents=True, exist_ok=True)
     destination = root/'recovery'/label
     destination.mkdir(parents=True, exist_ok=False)
-    state = deepcopy(state)
+    state = _checkpoint_container_view(state)
+    _borrow_replay_arrays(state)
     # Inputs needed by the next generation are embedded so a recovery does not
     # depend on the original VM's target paths. Historical journals are not RNG
     # state and are deliberately excluded from the recoverable working set.
@@ -110,19 +179,32 @@ def save_checkpoint(root, label, state, learners, design, *, verify=True, verifi
         if not path.is_absolute():
             path = root/path
         relative = str(path.relative_to(root))
-        if sha256_file(path) != record['sha256']:
-            raise ValueError('Cannot checkpoint a changed target/model artifact')
-        embedded[relative] = path.read_bytes()
+        if relative not in embedded:
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != record['sha256']:
+                raise ValueError('Cannot checkpoint a changed target/model artifact')
+            embedded[relative] = data
+        elif hashlib.sha256(embedded[relative]).hexdigest() != record['sha256']:
+            raise ValueError('Conflicting target/model identity in checkpoint')
         record['path'] = relative
     payload = dict(schema='hulhe_belief_value_recovery_v1', design=deepcopy(design),
         design_sha256=protocol_digest(design), source_fingerprint=state['source_fingerprint'],
-        state=state, learners={kind: learner.state_dict() for kind, learner in learners.items()},
+        state=state, learners={kind: learner.readonly_state_dict() for kind, learner in learners.items()},
         rng=capture_rng(), embedded_targets=embedded)
     payload['learner_digests'] = {kind: state_digest(saved) for kind, saved in payload['learners'].items()}
+    phase('checkpoint_serialize')
     record = atomic_pickle(destination/'state.pkl', payload)
     write_json(destination/'pending.json', dict(schema=payload['schema'], label=label,
         sha256=record['sha256'], actual_active_seconds=state['active_seconds'],
         self_contained=True, source_fingerprint=payload['source_fingerprint']))
+    # No serialization-only containers or embedded artifact bytes need remain
+    # resident alongside the independent verifier. Live learners and rollback
+    # snapshots still belong to the caller and are unaffected.
+    del payload, state, embedded
+    if 'data' in locals():
+        del data
+    gc.collect()
+    phase('checkpoint_verify')
     if verify:
         result = run_child([sys.executable, '-m', 'hulhe_escher.belief_value_experiment',
             '--verify-checkpoint', str(destination)], destination/'verify.log', timeout=verification_seconds)
@@ -133,6 +215,7 @@ def save_checkpoint(root, label, state, learners, design, *, verify=True, verifi
     verified = json.loads((destination/'verification.json').read_text())
     if not verified['verified']:
         raise RuntimeError('Recovery verifier did not establish exact restoration')
+    phase('checkpoint_publish')
     manifest = dict(json.loads((destination/'pending.json').read_text()), verified=True,
         bytes=record['bytes'], dependencies=[], verification=verified)
     manifest['checkpoint_wall_seconds'] = time.monotonic()-started
@@ -156,23 +239,35 @@ def verify_checkpoint(directory):
         payload = pickle.load(handle)
     if protocol_digest(payload['design']) != payload['design_sha256']:
         raise ValueError('Recovery protocol digest differs')
-    for kind, saved in payload['learners'].items():
+    for record in _artifact_records(payload['state']):
+        data = payload['embedded_targets'][record['path']]
+        if hashlib.sha256(data).hexdigest() != record['sha256']:
+            raise ValueError('Embedded target/model checksum differs')
+    # The file checksum covers the complete state, including the independent
+    # rollback snapshots. After checking its artifact references, that state
+    # and the artifact bytes need not coexist with restored current learners.
+    del payload['state'], payload['embedded_targets']
+    if 'data' in locals():
+        del data
+    gc.collect()
+    kinds = sorted(payload['learners'])
+    for kind in kinds:
+        saved = payload['learners'].pop(kind)
         learner = new_learner(payload['design'], kind)
         learner.load_state_dict(saved)
-        if state_digest(learner.state_dict()) != payload['learner_digests'][kind]:
+        del saved
+        if state_digest(learner.readonly_state_dict()) != payload['learner_digests'][kind]:
             raise AssertionError('Restored model/optimizer/replay/RNG differ: '+kind)
+        del learner
+        gc.collect()
     # Both global stochastic state and every task counter are part of payload;
     # executing restoration must not consume the saved streams.
     restore_rng(payload['rng'])
     if state_digest(capture_rng()) != state_digest(payload['rng']):
         raise AssertionError('Global RNG restoration differs')
-    for record in _artifact_records(payload['state']):
-        data = payload['embedded_targets'][record['path']]
-        if hashlib.sha256(data).hexdigest() != record['sha256']:
-            raise ValueError('Embedded target/model checksum differs')
     result = dict(verified=True, full_resumable_state=True, model_optimizer_replay_rng_exact=True,
         global_rng_exact=True, target_dependencies_self_contained=True,
-        learners=sorted(payload['learners']), source_fingerprint=payload['source_fingerprint'])
+        learners=kinds, source_fingerprint=payload['source_fingerprint'])
     write_json(directory/'verification.json', result)
     return result
 
@@ -186,23 +281,29 @@ def restore_checkpoint(directory, output, design, policy_sha256):
         payload = pickle.load(handle)
     if payload['design'] != design or payload['source_fingerprint'] != source_fingerprint():
         raise ValueError('Resume source or protocol differs')
-    state = _relocate(payload['state'], payload['state']['output'], str(output))
+    original_state = payload.pop('state')
+    state = _relocate(original_state, original_state['output'], str(output))
+    del original_state
     state['active_seconds'] = float(manifest['actual_active_seconds'])
     if state['policy_sha256'] != policy_sha256:
         raise ValueError('Frozen P320 identity changed on resume')
-    for relative, data in payload['embedded_targets'].items():
+    for relative in list(payload['embedded_targets']):
+        data = payload['embedded_targets'].pop(relative)
         path = output/relative
         if not path.resolve().is_relative_to(output.resolve()):
             raise ValueError('Noncanonical embedded target path')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+        del data
     for record in _artifact_records(state):
         record['path'] = str(output/record['path'])
     learners = {}
-    for kind, saved in payload['learners'].items():
+    for kind in sorted(payload['learners']):
+        saved = payload['learners'].pop(kind)
         learner = new_learner(design, kind)
         learner.load_state_dict(saved)
-        if state_digest(learner.state_dict()) != payload['learner_digests'][kind]:
+        del saved
+        if state_digest(learner.readonly_state_dict()) != payload['learner_digests'][kind]:
             raise ValueError('Incomplete learner restoration')
         learners[kind] = learner
     restore_rng(payload['rng'])
@@ -463,7 +564,13 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
         if state['stage'] != 'training_complete':
             gate = preflight(policy, root/'preflight', design=design, deadline=deadline)
             if not gate['passed']:
-                raise RuntimeError('Full-shape correctness/resource preflight did not pass')
+                report['preflight_failure'] = dict(report_path=str(root/'preflight'/'report.json'),
+                    memory=gate.get('memory'), memory_limit_bytes=gate.get('memory_limit_bytes'))
+                measured = gate.get('memory', {})
+                raise RuntimeError('Full-shape correctness/resource preflight did not pass: '
+                    f'process-tree RSS={measured.get("peak_process_tree_rss_bytes")} bytes, '
+                    f'host unavailable={measured.get("peak_host_unavailable_bytes")} bytes, '
+                    f'limit={gate.get("memory_limit_bytes")} bytes; report: {root/"preflight"/"report.json"}')
             torch.set_num_threads(int(gate['selected_threads']))
             workers = int(gate['selected_workers'])
             with OrderedWorkerPool(policy, design, workers=workers) as pool:

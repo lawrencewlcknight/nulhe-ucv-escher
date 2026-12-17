@@ -20,6 +20,10 @@ from .train import source_fingerprint, write_json
 class ResourceProbe:
     def __init__(self):
         self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.started = time.monotonic()
+        self.current_phase = 'resident_learners'
+        self.phases = {}
         self.peak_rss = self.peak_host = 0
         self.available = True
         self.errors = []
@@ -28,10 +32,27 @@ class ResourceProbe:
         import psutil
         try:
             process = psutil.Process()
-            self.peak_rss = max(self.peak_rss, sum(child.memory_info().rss
-                for child in [process, *process.children(recursive=True)] if child.is_running()))
+            parent_rss = process.memory_info().rss
+            children = [child for child in process.children(recursive=True) if child.is_running()]
+            child_rss = sum(child.memory_info().rss for child in children)
             memory = psutil.virtual_memory()
-            self.peak_host = max(self.peak_host, memory.total-memory.available)
+            tree_rss, host = parent_rss+child_rss, memory.total-memory.available
+            elapsed = time.monotonic()-self.started
+            with self.lock:
+                self.peak_rss = max(self.peak_rss, tree_rss)
+                self.peak_host = max(self.peak_host, host)
+                phase = self.phases.setdefault(self.current_phase, dict(samples=0,
+                    first_sample_seconds=elapsed, last_sample_seconds=elapsed,
+                    peak_process_tree_rss_bytes=0, peak_parent_rss_bytes=0,
+                    peak_children_rss_bytes=0, peak_host_unavailable_bytes=0,
+                    maximum_child_processes=0))
+                phase['samples'] += 1
+                phase['last_sample_seconds'] = elapsed
+                for name, value in (('process_tree_rss_bytes', tree_rss),
+                        ('parent_rss_bytes', parent_rss), ('children_rss_bytes', child_rss),
+                        ('host_unavailable_bytes', host)):
+                    phase['peak_'+name] = max(phase['peak_'+name], value)
+                phase['maximum_child_processes'] = max(phase['maximum_child_processes'], len(children))
         except (psutil.NoSuchProcess, ProcessLookupError):
             pass
         except (psutil.AccessDenied, PermissionError) as error:
@@ -39,6 +60,13 @@ class ResourceProbe:
             message = str(error)
             if message not in self.errors and len(self.errors) < 8:
                 self.errors.append(message)
+
+    def phase(self, name):
+        """Mark a synchronous workload boundary, sampling both sides."""
+        self.sample()
+        with self.lock:
+            self.current_phase = str(name)
+        self.sample()
 
     def __enter__(self):
         def run():
@@ -57,7 +85,8 @@ class ResourceProbe:
     def report(self):
         return dict(peak_process_tree_rss_bytes=self.peak_rss,
             peak_host_unavailable_bytes=self.peak_host, monitoring_available=self.available,
-            errors=self.errors, note='Summed process RSS conservatively double-counts shared pages')
+            errors=list(self.errors), phases={name: dict(row) for name, row in self.phases.items()},
+            note='Summed process RSS conservatively double-counts shared pages; phase peaks are measured, not additive')
 
 
 def fixtures():
@@ -151,6 +180,7 @@ def run(policy, output, *, design, deadline):
         # Exercise the actual worst-case writer: live learners, rollback
         # learner snapshots, writer copies and a fresh verifier all coexist
         # with the resident worker pool. No extrapolated bytes-per-row gate.
+        resources.phase('rollback_snapshot')
         checkpoint_state = dict(output=str(output), source_fingerprint=source_fingerprint(),
             policy_sha256=sha256_file(policy), active_seconds=time.monotonic()-started,
             stage='preflight', generation=0, records={}, model_versions=models,
@@ -162,19 +192,22 @@ def run(policy, output, *, design, deadline):
             teacher_iterations=design['data']['teacher_iterations'],
             reference_iterations=design['data']['reference_iterations'],
             turn_iterations=design['data']['turn_iterations']) for index in range(concurrency)]
+        resources.phase('production_workers')
         with OrderedWorkerPool(policy, design, workers=concurrency) as pool:
             full = list(pool.map(tasks, _probe_worker, deadline=stop))
             remaining = stop-time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('No time remains for full recovery verification')
             checkpoint = save_checkpoint(output, 'PREFLIGHT', checkpoint_state, learners, design,
-                verification_seconds=min(600., remaining))
+                verification_seconds=min(600., remaining), phase_callback=resources.phase)
             if time.monotonic() >= stop:
                 raise TimeoutError('Actual recovery verification exceeded preflight allowance')
+            resources.phase('workers_shutdown')
         distinct_workers = len({row['pid'] for row in full})
         if distinct_workers != concurrency:
             raise RuntimeError('Memory preflight did not exercise every production worker concurrently')
         del checkpoint_state
+        resources.phase('fit_calibration')
         for threads in design['preflight']['thread_candidates']:
             if time.monotonic() >= stop:
                 raise TimeoutError('Fixed-work thread calibration exceeded preflight allowance')
@@ -194,6 +227,7 @@ def run(policy, output, *, design, deadline):
         torch.set_num_threads(1)
         fixed_tasks = max(design['preflight']['worker_candidates'])
         for workers in design['preflight']['worker_candidates']:
+            resources.phase(f'worker_calibration_{workers}')
             if time.monotonic() >= stop:
                 raise TimeoutError('Fixed-work worker calibration exceeded preflight allowance')
             tasks = [dict(seed=task_seed(design['seed']+992, 0, index, 'calibration'),

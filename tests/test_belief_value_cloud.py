@@ -22,6 +22,34 @@ downloader = importlib.util.module_from_spec(download_spec)
 download_spec.loader.exec_module(downloader)
 
 
+def test_cloud_failure_surfaces_preflight_reason_without_claiming_recovery(tmp_path, monkeypatch):
+    from hulhe_escher.train import write_json
+    root = tmp_path/'cloud'
+    reason = 'Memory preflight exceeded 50 GiB: measured 58.2 GiB'
+    monkeypatch.setattr(cloud, 'prepare_source', lambda *a: tmp_path/'P320.pkl')
+    monkeypatch.setattr(cloud, 'verify_inputs', lambda *a: None)
+    monkeypatch.setattr(cloud, 'verify_build', lambda *a: {'verified': True})
+    monkeypatch.setattr(cloud, 'storage', lambda *a: None)
+    monkeypatch.setattr(cloud, 'publish', lambda *a, **kw: None)
+    def child(command, log, **kwargs):
+        failed = 'hulhe_escher.belief_value_experiment' in command
+        if failed:
+            (root/'results/experiment').mkdir()
+            write_json(root/'results/experiment/report.json', dict(status='FAILED', reason=reason))
+        return dict(returncode=int(failed), timed_out=False)
+    monkeypatch.setattr(cloud, 'run_child', child)
+    uri = DEFAULT_BUCKET+'/'+PREFIX+'failure-test'
+    with pytest.raises(RuntimeError, match='Memory preflight exceeded'):
+        cloud.run_cloud(str(root), uri, uri+'/inputs')
+    status = json.loads((root/'results/cloud_status.json').read_text())
+    assert status['status'] == 'FAILED'
+    assert status['experiment_status'] == 'FAILED'
+    assert status['experiment_failure']['reason'] == reason
+    assert 'verified recovery is preserved' not in status['reason']
+    failure = json.loads((root/'results/failed_child.json').read_text())
+    assert failure['experiment_report']['reason'] == reason
+
+
 def small_archive(repo, destination):
     with tarfile.open(destination, 'w:gz') as archive:
         for member in (launcher.PROTOCOL_MEMBER, 'hulhe_escher/advanced_search_protocol.py'):

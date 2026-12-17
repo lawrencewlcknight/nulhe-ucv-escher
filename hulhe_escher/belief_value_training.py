@@ -335,6 +335,9 @@ class _AnchoredReplay:
     def state_dict(self):
         return self.retained.state_dict()
 
+    def readonly_state_dict(self):
+        return self.retained.readonly_state_dict()
+
     def load_state_dict(self, state):
         self.retained.load_state_dict(state)
 

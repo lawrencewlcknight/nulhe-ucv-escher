@@ -13,6 +13,27 @@ from hulhe_escher.checkpointing import sha256_file
 from hulhe_escher.train import source_fingerprint
 
 
+def test_checkpoint_container_view_preserves_aliases_and_borrows_numeric_storage():
+    import torch
+    tensor = torch.arange(12).reshape(3, 4)
+    array = np.arange(10)
+    shared = dict(path='/unchanged/model', sha256='identity', array=array)
+    source = dict(model=shared, tasks=[dict(model=shared)],
+        transaction={'learners': {'river': {'replay': {'records': [{'target': tensor}]}}}})
+    view = experiment._checkpoint_container_view(source)
+    experiment._borrow_replay_arrays(view)
+    assert view is not source and view['model'] is not shared
+    assert view['model'] is view['tasks'][0]['model']
+    assert view['model']['array'] is array
+    view['model']['path'] = 'relative/model'
+    assert shared['path'] == '/unchanged/model'
+    borrowed = view['transaction']['learners']['river']['replay']['records'][0]['target']
+    assert isinstance(borrowed, np.ndarray)
+    assert borrowed.__array_interface__['data'][0] == tensor.data_ptr()
+    assert source['transaction']['learners']['river']['replay']['records'][0]['target'] is tensor
+    assert experiment.state_digest(tensor) == experiment.state_digest(borrowed)
+
+
 def test_failed_teacher_is_reported_without_replacing_selected_root():
     design = specification(True)
     design['data']['teacher_nash_conv_tolerance_bb'] = .001

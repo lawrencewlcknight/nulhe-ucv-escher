@@ -262,9 +262,35 @@ class ValueLearner:
         return self.freeze().save(path, metadata)
 
     def state_dict(self):
-        return deepcopy(dict(schema=TRAINING_SCHEMA, config=self.config, model=self.model.state_dict(),
-            optimizer=self.optimizer.state_dict(), replay=self.replay.state_dict(),
-            rng=self.rng.bit_generator.state, steps=self.steps))
+        # Replay.state_dict already owns independent payload arrays. An outer
+        # deepcopy would transiently duplicate the complete replay a second
+        # time during every rollback snapshot and checkpoint.
+        return dict(schema=TRAINING_SCHEMA, config=deepcopy(self.config),
+            model=deepcopy(self.model.state_dict()), optimizer=deepcopy(self.optimizer.state_dict()),
+            replay=self.replay.state_dict(), rng=deepcopy(self.rng.bit_generator.state), steps=self.steps)
+
+    def readonly_state_dict(self):
+        """Borrow payload for a synchronous checkpoint of a PAUSED learner.
+
+        This is deliberately not a rollback snapshot: model and optimizer
+        tensors alias the learner, and replay arrays are shared read-only.
+        Do not fit, mutate tensors, or retain this view across a learner update.
+        Containers and scalar/RNG metadata are independent. load_state_dict
+        accepts this schema and still makes its own independent payload copies.
+        """
+        def containers(value):
+            if torch.is_tensor(value):
+                return value.detach()
+            if isinstance(value, dict):
+                return {key: containers(child) for key, child in value.items()}
+            if isinstance(value, list):
+                return [containers(child) for child in value]
+            if isinstance(value, tuple):
+                return tuple(containers(child) for child in value)
+            return deepcopy(value)
+        return dict(schema=TRAINING_SCHEMA, config=deepcopy(self.config),
+            model=containers(self.model.state_dict()), optimizer=containers(self.optimizer.state_dict()),
+            replay=self.replay.readonly_state_dict(), rng=deepcopy(self.rng.bit_generator.state), steps=self.steps)
 
     def load_state_dict(self, state):
         if state.get('schema') != TRAINING_SCHEMA or state.get('config') != self.config:

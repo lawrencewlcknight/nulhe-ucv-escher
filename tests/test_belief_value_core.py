@@ -188,6 +188,47 @@ def test_value_only_full_state_resume_frozen_copy_and_provenance(tmp_path):
     assert not any('policy' in name for name in learner.state_dict())
 
 
+def test_checkpoint_view_shares_payload_but_default_snapshot_and_restore_own_it():
+    from hulhe_escher.belief_value_experiment import state_digest
+    learner = ValueLearner(width=8, depth=1, capacity=3, seed=81)
+    for target in (1., -2.):
+        learner.add(river(), np.full((2, NUM_HANDS), target))
+    learner.fit(2, 1)  # Include initialized Adam moments in the ownership check.
+    snapshot = learner.state_dict()
+    snapshot_digest = state_digest(snapshot)
+    view = learner.readonly_state_dict()
+    assert state_digest(view) == snapshot_digest
+    assert view['config'] is not learner.config
+    for source, borrowed, copied in zip(learner.replay.records,
+            view['replay']['records'], snapshot['replay']['records']):
+        assert borrowed is not source
+        for key, array in source.items():
+            assert np.shares_memory(array, borrowed[key])
+            assert not borrowed[key].flags.writeable
+            assert not np.shares_memory(array, copied[key].numpy())
+    for key, value in learner.model.state_dict().items():
+        assert view['model'][key].data_ptr() == value.data_ptr()
+        assert snapshot['model'][key].data_ptr() != value.data_ptr()
+    for key, values in learner.optimizer.state_dict()['state'].items():
+        for name, value in values.items():
+            if torch.is_tensor(value):
+                assert view['optimizer']['state'][key][name].data_ptr() == value.data_ptr()
+                assert snapshot['optimizer']['state'][key][name].data_ptr() != value.data_ptr()
+    restored = ValueLearner(**learner.config).load_state_dict(view)
+    assert state_digest(restored.readonly_state_dict()) == snapshot_digest
+    for source, copied in zip(learner.replay.records, restored.replay.records):
+        assert all(not np.shares_memory(source[key], copied[key]) for key in source)
+    view['optimizer']['param_groups'][0]['lr'] = 99.
+    assert learner.optimizer.param_groups[0]['lr'] != 99.
+    # The borrowed model payload intentionally follows its owner after resume;
+    # independent rollback snapshots and restored learners cannot follow it.
+    learner.fit(2, 1)
+    assert state_digest(snapshot) == snapshot_digest
+    assert state_digest(restored.readonly_state_dict()) == snapshot_digest
+    restored.fit(2, 1)
+    assert state_digest(learner.readonly_state_dict()) == state_digest(restored.readonly_state_dict())
+
+
 def test_partial_turn_round_is_deployment_only_and_prior_snapshot_is_immutable(monkeypatch):
     from hulhe_escher import belief_value_core as core
     model = ValueLearner(width=8, depth=1, kind='turn_boundary').freeze()

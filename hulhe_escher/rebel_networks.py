@@ -138,6 +138,15 @@ class PublicRootReplay:
                     records=[{key: torch.from_numpy(value.copy()) for key, value in row.items()}
                              for row in self.records])
 
+    def readonly_state_dict(self):
+        """Borrow immutable arrays for synchronous serialization while paused.
+
+        Containers are independent; replay payload is shared and must never be
+        written by the caller. Use state_dict for an independent snapshot.
+        """
+        return dict(capacity=self.capacity, total_added=self.total_added,
+                    records=[dict(row) for row in self.records])
+
     def load_state_dict(self, state):
         if int(state['capacity']) != self.capacity:
             raise ValueError('Replay capacity differs from checkpoint')

@@ -239,12 +239,16 @@ def run_cloud(workspace, output_uri, input_uri):
             raise ValueError('Fell Omen 2 build changed during the experiment')
         status.update(source_preserved=True, opponent_preserved=True)
         report = output/'experiment/report.json'
+        result = json.loads(report.read_text()) if report.is_file() else {}
+        status['experiment_status'] = result.get('status')
         if process['returncode'] or process['timed_out'] or not report.is_file():
             write_json(output/'failed_child.json', dict(process=process,
+                experiment_report=result,
                 log_tail=_log_tail(output/'experiment.log')))
-            raise RuntimeError('Value-learning experiment failed; verified recovery is preserved')
-        result = json.loads(report.read_text())
-        status['experiment_status'] = result.get('status')
+            reason = result.get('reason') or ('task deadline exceeded' if process['timed_out']
+                else f"exit code {process['returncode']}; see failed_child.json")
+            status['experiment_failure'] = result
+            raise RuntimeError('Value-learning experiment failed: '+reason)
         if result.get('status') not in ('COMPLETE', 'SCREEN_COMPLETE', 'SCREEN_BUDGET_COMPLETE',
                                        'VALIDATION_REJECTED', 'DIAGNOSTIC_COMPLETE'):
             raise RuntimeError('Experiment did not produce a complete training/screen report')
