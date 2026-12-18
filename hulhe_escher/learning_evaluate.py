@@ -100,19 +100,20 @@ def batch(task):
 
 
 def collect(pool, *, count, seed, matchups, path, deadline, workers, rows=None):
-    """Bounded dispatch, durable complete-pair journal, hard timeout on slow workers."""
+    """Bounded dispatch and durable pairs; None completes the declared sample."""
     rows = [] if rows is None else rows
     with Path(path).open("x") as handle:
         for start in range(0, count, workers*32):
-            remaining = deadline-time.monotonic()
-            if remaining <= 0:
+            remaining = None if deadline is None else deadline-time.monotonic()
+            if remaining is not None and remaining <= 0:
                 break
             stop = min(count, start+workers*32)
             tasks = [(seed, i, min(8, stop-i), matchups) for i in range(start, stop, 8)]
             pending = pool.imap(batch, tasks)
             for _ in tasks:
                 try:
-                    group = pending.next(timeout=max(.001, deadline-time.monotonic()))
+                    group = pending.next(timeout=None if deadline is None else
+                                         max(.001, deadline-time.monotonic()))
                 except mp.TimeoutError:
                     return rows
                 for row in group:

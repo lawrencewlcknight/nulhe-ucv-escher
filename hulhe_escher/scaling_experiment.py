@@ -27,14 +27,14 @@ def sync_analysis(root, uri):
     transfer('rsync', '--recursive', '--exclude', exclude, root, uri)
 
 
-def memory_gate(root, config_path, *, workers, threads, small=False):
+def memory_gate(root, config_path, *, workers, threads, small=False, timeout=7200):
     import psutil
     command = [sys.executable, '-m', 'hulhe_escher.memory_preflight',
                '--output', str(root / 'memory-preflight.json'), '--config', str(config_path),
                '--workers', str(workers), '--threads', str(threads)]
     if small:
         command.append('--small')
-    outcome = run_child(command, root / 'memory-preflight.log', timeout=7200)
+    outcome = run_child(command, root / 'memory-preflight.log', timeout=timeout)
     if outcome['returncode'] != 0 or outcome.get('timed_out'):
         raise RuntimeError('Full-replay memory preflight failed; training was not started')
     result = json.loads((root / 'memory-preflight.json').read_text())
@@ -61,11 +61,14 @@ def train_stages(root, config_path, *, workers=8, threads=8, seed=20261115,
         raise ValueError('Checkpoint hours must be increasing positive integers')
     training = root / 'training'
     source = Path(__file__).resolve().parents[1]
-    deadline = time.monotonic() + wall_seconds
+    if wall_seconds is not None and wall_seconds <= 0:
+        raise ValueError('Training wall seconds must be positive or None')
+    deadline = None if wall_seconds is None else time.monotonic() + wall_seconds
     report = dict(status='TRAINING', fresh_initialization=True, config=json.loads(config_path.read_text()),
                   source_fingerprint=source_fingerprint(), seed=seed, workers=workers, threads=threads,
                   smoke=smoke, active_hours=checkpoint_hours[-1], labels=[f'P{h}' for h in checkpoint_hours],
-                  checkpoints={}, stages={}, comparison_caveat=comparison_caveat)
+                  checkpoints={}, stages={}, comparison_caveat=comparison_caveat,
+                  wall_seconds=wall_seconds, stop_at_completed_iteration=True)
     write_json(root / 'scaling.json', report)
     previous = 0.
     try:
@@ -73,7 +76,7 @@ def train_stages(root, config_path, *, workers=8, threads=8, seed=20261115,
             label = f'P{hour}'
             target = previous + .001 if smoke else hour * 3600.
             duration = target - previous
-            if duration <= 0 or time.monotonic() >= deadline:
+            if deadline is not None and (duration <= 0 or time.monotonic() >= deadline):
                 raise TimeoutError('Training budget exhausted or iteration crossed the next checkpoint target')
             command = [sys.executable, '-m', 'hulhe_escher.train', '--output', str(training),
                        '--config', str(config_path), '--workers', str(workers), '--threads', str(threads),
@@ -82,7 +85,12 @@ def train_stages(root, config_path, *, workers=8, threads=8, seed=20261115,
                        '--recovery-seconds', '21600', '--additional-training-seconds', str(duration)]
             if previous:
                 command.append('--resume')
-            outcome = run_child(command, root / f'train-{label}.log', timeout=deadline-time.monotonic())
+            # Without a deadline, a long completed iteration can cross several
+            # export targets. Preserve its real time and policy for each label.
+            outcome = (run_child(command, root / f'train-{label}.log',
+                       timeout=None if deadline is None else deadline-time.monotonic())
+                       if duration > 0 else dict(returncode=0, timed_out=False,
+                           skipped_collection=True, reason='Previous completed iteration crossed this target'))
             report['stages'][label] = outcome
             if outcome['returncode'] != 0 or outcome.get('timed_out'):
                 raise RuntimeError(f'{label} training failed; automatic retry is disabled')
@@ -94,17 +102,18 @@ def train_stages(root, config_path, *, workers=8, threads=8, seed=20261115,
             if record['active_seconds'] < target:
                 raise RuntimeError('Iteration ceiling reached before the active-time target')
             record.update(target_active_seconds=target, experimental_smoke=smoke,
+                          shared_iteration_with_previous=duration <= 0,
                           smoke=bool(smoke or record.get('smoke')))
             write_json(root / f'{label}.json', record)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
                 raise TimeoutError('No budget for recovery verification')
             # Fresh interpreter: all shard checksums, solver/replay/optimizer/actor
             # restore and exact agreement between exported and restored policy.
             verified = run_child([sys.executable, str(source / 'hulhe_escher/verify_recovery.py'),
                 '--source', str(source), '--training', str(training), '--policy', str(root / f'{label}.pkl'),
                 '--report', str(root / f'reload-{label}.json')], root / f'reload-{label}.log',
-                timeout=min(1800, remaining))
+                timeout=None if remaining is None else min(1800, remaining))
             if verified['returncode'] != 0 or verified.get('timed_out'):
                 raise RuntimeError(f'{label} full recovery verification failed')
             report['checkpoints'][label] = record

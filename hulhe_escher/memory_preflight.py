@@ -12,6 +12,30 @@ from .train import write_json
 from unbiased_escher.replay_grouping import learner_replay_allocation
 
 
+def _range_critic_replay_bytes(critic):
+    return sum(value.nbytes for row in critic.replay.values()
+               for value in row.values() if isinstance(value, np.ndarray))
+
+
+def _fill_range_critic_replay(critic):
+    """Touch full root capacity through independent copies of one real root.
+
+    This is a memory-only fixture. Synthetic root ids prevent FIFO replacement;
+    no additional public traversal or model fit is needed to fill capacity.
+    add_records() validates and copies every array, writing each allocated page.
+    """
+    collected = len(critic.replay)
+    if not collected:
+        raise RuntimeError("Memory preflight collected no public range-critic roots")
+    template = next(iter(critic.replay.values()))
+    critic.replay.clear()
+    for index in range(critic.config['capacity']):
+        critic.add_records([dict(template, root_id=('synthetic-memory-probe', index))])
+    return dict(collected_roots=collected, capacity=critic.config['capacity'],
+                filled_roots=len(critic.replay), replay_bytes=_range_critic_replay_bytes(critic),
+                fill='independent_copies_of_one_collected_root', synthetic_roots_fitted=False)
+
+
 def probe(output, *, small=False, config=None, workers=1, threads=4):
     import psutil
     if not small and psutil.virtual_memory().total < 48*1024**3:
@@ -27,10 +51,16 @@ def probe(output, *, small=False, config=None, workers=1, threads=4):
         for key in ("advantage_buffer_size", "ave_policy_buffer_size", "baseline_buffer_size", "calibration_buffer_size"):
             config[key] = 64
         config["ave_policy_batch_size"] = 8
-        if config.get("regret_target_estimator") == "public_all_hands_v1":
+        if config.get("regret_target_estimator") in ("public_all_hands_v1", "public_reuse_v2"):
             # One public trajectory evaluates many hands and betting branches;
             # the ordinary 16-private-trajectory smoke budget is inappropriate.
             config["num_traversals"] = 1
+        if config.get("regret_target_estimator") == "public_reuse_v2":
+            # Keep production network widths, while exercising optimizer and
+            # recovery plumbing with a few complete public-root examples.
+            config["public_range_critic_capacity"] = 8
+            config["public_range_critic_batch_size"] = 2
+            config["public_range_critic_train_steps"] = 1
     config["average_policy_train_steps"] = 2 if small else 500
     config["policy_validation_steps"] = [1, 2] if small else [250, 500]
     torch.set_num_threads(threads)
@@ -39,6 +69,8 @@ def probe(output, *, small=False, config=None, workers=1, threads=4):
         # Exercise real collection and critic/regret fits before filling replay.
         # Synthetic rows are then used only for the isolated capacity check.
         solver.iteration()
+        range_critic = (_fill_range_critic_replay(solver.range_critic)
+                        if config.get('regret_target_estimator') == 'public_reuse_v2' else None)
         buffers = [solver.ave_policy_trainer.buffer, *[t.buffer for t in solver.regret_trainers],
                    *[m.buffer for m in solver.q_value_trainer.members]]
         if solver.calibration_trainer is not None:
@@ -81,11 +113,22 @@ def probe(output, *, small=False, config=None, workers=1, threads=4):
             restored = read_training_state(path)
             restore_training_state(solver, restored, **kwargs)
             del restored
-        result = dict(dense_replay_bytes=learner_replay_allocation(solver),
+        allocation = learner_replay_allocation(solver)
+        if range_critic is not None:
+            range_critic.update(restored_roots=len(solver.range_critic.replay),
+                restored_replay_bytes=_range_critic_replay_bytes(solver.range_critic))
+            if (range_critic['restored_roots'] != range_critic['filled_roots']
+                    or range_critic['restored_replay_bytes'] != range_critic['replay_bytes']):
+                raise RuntimeError('Public range-critic capacity did not survive checkpoint restore')
+            allocation = dict(allocation, range_critic=range_critic['replay_bytes'],
+                              total=allocation['total'] + range_critic['replay_bytes'])
+        result = dict(dense_replay_bytes=allocation,
                       full_capacity=not small, grouping_and_policy_fit=True, checkpoint_roundtrip=True,
                       workers=workers, threads=threads,
                       policy_group_sampling=solver.ave_policy_trainer.last_fit_diagnostics['group_sampling'],
                       limitations="Real collection followed by synthetic full replay; not a proof of every future collection/cache peak")
+        if range_critic is not None:
+            result['range_critic_replay'] = range_critic
         write_json(output, result)
         return result
     finally:

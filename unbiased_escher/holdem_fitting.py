@@ -43,6 +43,51 @@ class RegretFitMixin:
             self.last_fit_stats["clipped_updates"] += int(norm > self.gradient_clip_norm)
 
 
+class StreetStratifiedSampler:
+    """Static equal quotas among represented streets, with small-pool reuse.
+
+    This intentionally changes approximate regression's allocation of updates.
+    It does not change any action target, range, or counterfactual weight.
+    Pools are built once per fit rather than scanning replay at every update.
+    """
+
+    def __init__(self, street_ids, batch_size, rng):
+        streets = np.asarray(street_ids)
+        if (streets.ndim != 1 or not len(streets) or not np.isin(streets, range(4)).all()
+                or type(batch_size) is not int or batch_size < 1):
+            raise ValueError("Expected nonempty street ids and a positive batch size")
+        self.rng = rng
+        represented = np.unique(streets)
+        self.pools = tuple(np.flatnonzero(streets == street) for street in represented)
+        quota, extra = divmod(batch_size, len(self.pools))
+        self.quotas = tuple(quota + int(index < extra) for index in range(len(self.pools)))
+
+    def sample(self):
+        indices = np.concatenate([self.rng.choice(pool, size=quota, replace=quota > len(pool))
+                                  for pool, quota in zip(self.pools, self.quotas) if quota])
+        return self.rng.permutation(indices)
+
+
+def stratified_street_indices(street_ids, batch_size, rng):
+    """Self-contained, deterministic-with-rng street-stratified minibatch."""
+    return StreetStratifiedSampler(street_ids, batch_size, rng).sample()
+
+
+def _regret_training_mse_by_street(trainer, targets, streets, batch):
+    totals, counts = np.zeros(4, dtype=np.float64), np.zeros(4, dtype=np.int64)
+    size = len(streets)
+    with torch.no_grad():
+        for start in range(0, size, batch):
+            stop = min(start + batch, size)
+            features = torch.as_tensor(trainer.buffer.infostate_buf[start:stop], device=trainer.device)
+            masks = torch.as_tensor(trainer.buffer.q_value_mask_buf[start:stop], device=trainer.device)
+            prediction = trainer.predict(trainer.model, features, masks)
+            error = (prediction.double() - targets[start:stop].double()).square().sum(-1).cpu().numpy()
+            totals += np.bincount(streets[start:stop], weights=error, minlength=4)
+            counts += np.bincount(streets[start:stop], minlength=4) * trainer.output_size
+    return np.divide(totals, counts, out=np.full(4, np.nan), where=counts > 0)
+
+
 
 def fit_cached_regrets(trainer, iteration):
     size = min(trainer.buffer.cur_id, trainer.buffer.buffer_size)
@@ -68,7 +113,9 @@ def fit_cached_regrets(trainer, iteration):
         "cached_rows": size, "cache_bytes": targets.numel() * targets.element_size(),
         "cache_build_seconds": time.perf_counter() - started, "cache_lifetime": "this_fit_only",
     }
-    if getattr(trainer, 'public_supervision', False):
+    public_reuse = getattr(trainer, 'public_reuse', False)
+    street_sampler = None
+    if getattr(trainer, 'public_supervision', False) or public_reuse:
         # Public counterfactual magnitudes differ across streets. Record both
         # current increments and accumulated fit targets; never normalize by a
         # changing opponent range merely to make these magnitudes look similar.
@@ -83,6 +130,23 @@ def fit_cached_regrets(trainer, iteration):
                 by_street[name] = dict(rows=len(ids), increment_rms=float(np.sqrt(np.square(increment).mean())),
                                       cumulative_target_rms=float(cumulative.square().mean().sqrt().item()))
         trainer.last_target_cache_stats['public_supervision_by_street'] = by_street
+        if public_reuse:
+            scales = np.asarray(trainer.regret_street_scales, dtype=np.float64)
+            if scales.shape != (4,) or not np.isfinite(scales).all() or (scales <= 0).any():
+                raise ValueError("Expected four fixed positive regret street scales")
+            # Replay increments and both model outputs already use the same
+            # fixed street units. Applying scales here would double-scale the
+            # increment and break the discounted cumulative recurrence above.
+            street_sampler = StreetStratifiedSampler(streets, batch, trainer.buffer.rng)
+            before = _regret_training_mse_by_street(trainer, targets, streets, batch)
+            for street, name in enumerate(('preflop', 'flop', 'turn', 'river')):
+                if name in by_street:
+                    by_street[name].update(regret_scale=float(scales[street]),
+                                          training_mse_before=float(before[street]))
+            trainer.last_target_cache_stats.update(
+                regression_allocation="equal_quota_represented_streets",
+                error_evaluation="training_replay_not_heldout",
+                root_group_validation_available=False)
     if getattr(trainer, "regret_policy_architecture", "plain") == "protected_sequential_v1":
         from hulhe_escher.sequential_training import ProtectedFit
         fit = ProtectedFit(trainer, trainer.buffer.infostate_buf[:size], targets,
@@ -95,7 +159,8 @@ def fit_cached_regrets(trainer, iteration):
         trainer.target_model.load_state_dict(trainer.model.state_dict())
         return float(loss.item())
     for _ in range(trainer.train_steps):
-        indices = (slice(0, size) if trainer.batch_size >= size else
+        indices = (street_sampler.sample() if street_sampler is not None else
+                   slice(0, size) if trainer.batch_size >= size else
                    trainer.buffer.rng.choice(size, size=trainer.batch_size, replace=False))
         features = torch.as_tensor(trainer.buffer.infostate_buf[indices], device=trainer.device)
         masks = torch.as_tensor(trainer.buffer.q_value_mask_buf[indices], device=trainer.device)
@@ -104,6 +169,11 @@ def fit_cached_regrets(trainer, iteration):
         loss.backward()
         trainer._clip_gradients()
         trainer.optimizer.step()
+    if public_reuse:
+        after = _regret_training_mse_by_street(trainer, targets, streets, batch)
+        for street, name in enumerate(('preflop', 'flop', 'turn', 'river')):
+            if name in by_street:
+                by_street[name]['training_mse_after'] = float(after[street])
     trainer.target_model.load_state_dict(trainer.model.state_dict())
     return float(loss.item())
 

@@ -51,6 +51,9 @@ class PublicDecisionTarget:
     factor_reach: np.ndarray
     realization_reach: np.ndarray
     chance_weight: float
+    # Both players' action-child counterfactual values. For the nonacting
+    # player these already include the acting opponent's action reach.
+    all_action_values: np.ndarray | None = None
 
     @property
     def actor(self):
@@ -241,11 +244,13 @@ class _Evaluator:
             return result
         actor, policy = node.pbs.actor, node.policy
         action_values = np.zeros((NUM_HANDS, 3), dtype=np.float64)
+        all_action_values = np.zeros((2, NUM_HANDS, 3), dtype=np.float64)
         result = np.zeros((2, NUM_HANDS), dtype=np.float64)
         for action, child in node.children:
             next_plans = plans.copy()
             next_plans[actor] *= policy[:, action]
             child_value = self._visit(child, next_plans, chance_weight)
+            all_action_values[:, :, action] = child_value
             action_values[:, action] = child_value[actor]
             result[actor] += policy[:, action] * child_value[actor]
             # The acting opponent's policy was already applied to its reach.
@@ -258,7 +263,7 @@ class _Evaluator:
             target = PublicDecisionTarget(
                 node.pbs, policy, _readonly(action_values), _readonly(advantages),
                 _readonly(result[actor].copy()), _readonly(reaches),
-                _readonly(plans.copy()), float(chance_weight))
+                _readonly(plans.copy()), float(chance_weight), _readonly(all_action_values))
             if not np.isfinite(target.action_values).all() or not np.isfinite(target.advantages).all():
                 raise FloatingPointError("Nonfinite public counterfactual supervision")
             if self.on_decision is not None:

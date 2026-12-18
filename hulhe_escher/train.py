@@ -47,6 +47,8 @@ def learner_metrics(solver, iteration_seconds):
     # Fits are sequential in this production configuration. Cache construction
     # is already INCLUDED in critic seconds; never add it again.
     fit_seconds = sum(fit["seconds"] for fit in fits)
+    if getattr(solver, 'regret_target_estimator', None) == 'public_reuse_v2':
+        fit_seconds += solver.last_range_critic_fit.get('seconds', 0.)
     return {"regret_fits": regret, "critic_fits": critics, "calibration_fit": calibration,
             "collection_and_overhead_seconds": max(0.0, iteration_seconds - fit_seconds),
             "regret_rows_by_player_street": np.sum([
@@ -172,6 +174,10 @@ def main(argv=None):
             if config.get('regret_target_estimator') == 'public_all_hands_v1':
                 row['public_supervision'] = {k: v for k, v in solver._architecture_stats.items()
                                              if k.startswith('public_')}
+            if config.get('regret_target_estimator') == 'public_reuse_v2':
+                row['public_reuse'] = {k: v for k, v in solver._architecture_stats.items()
+                                      if k.startswith(('public_', 'reuse_'))}
+                row['range_critic_fit'] = solver.last_range_critic_fit
             persistence_started = time.perf_counter()
             if recovery:
                 state_name = f"state_{iteration:06d}"

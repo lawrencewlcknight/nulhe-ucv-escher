@@ -68,4 +68,6 @@ def job_spec(script, service_account, *, boot_disk_gb, max_run_seconds, labels):
                 bootDisk=dict(sizeGb=boot_disk_gb, type="hyperdisk-balanced", image=VM_IMAGE)))]),
         logsPolicy=dict(destination="CLOUD_LOGGING"),
         labels=labels)
+    if max_run_seconds is None:
+        del job['taskGroups'][0]['taskSpec']['maxRunDuration']
     return job

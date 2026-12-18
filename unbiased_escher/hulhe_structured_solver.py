@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import random
+import time
 
 import numpy as np
 import torch
@@ -294,6 +295,16 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         public_river_samples: int = 1,
         public_baseline_hands: int = 1,
         public_critic_rows: int = 64,
+        public_reuse_exact_probability: float = .125,
+        public_reuse_hand_rows: int = 64,
+        regret_street_scales=(1., 4., 16., 32.),
+        public_range_critic_width: int = 256,
+        public_range_critic_depth: int = 3,
+        public_range_critic_capacity: int = 8192,
+        public_range_critic_batch_size: int = 32,
+        public_range_critic_train_steps: int = 256,
+        public_range_critic_learning_rate: float = .0003,
+        public_range_critic_max_age: int = 16,
         critic_network_layers=None,
         calibration_network_layers=None,
         calibration_branch_width: int | None = None,
@@ -309,12 +320,19 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         if regret_policy_architecture not in ("plain", "deep_residual_v1", "hybrid_residual_v1", "protected_sequential_v1"):
             raise ValueError("Unknown regret/policy architecture")
         self.regret_policy_architecture = regret_policy_architecture
-        if regret_target_estimator not in ("current", "precision_combined_v1", "public_all_hands_v1"):
+        if regret_target_estimator not in ("current", "precision_combined_v1", "public_all_hands_v1", "public_reuse_v2"):
             raise ValueError("Unknown regret target estimator")
         self.regret_target_estimator = regret_target_estimator
         self.public_river_samples = int(public_river_samples)
         self.public_baseline_hands = int(public_baseline_hands)
         self.public_critic_rows = int(public_critic_rows)
+        self.public_reuse_exact_probability = float(public_reuse_exact_probability)
+        self.public_reuse_hand_rows = int(public_reuse_hand_rows)
+        self.regret_street_scales = tuple(map(float, regret_street_scales))
+        self.public_range_critic_config = dict(width=public_range_critic_width,
+            depth=public_range_critic_depth, capacity=public_range_critic_capacity,
+            batch_size=public_range_critic_batch_size, train_steps=public_range_critic_train_steps,
+            learning_rate=public_range_critic_learning_rate, max_age=public_range_critic_max_age)
         if min(self.public_river_samples, self.public_baseline_hands, self.public_critic_rows) < 1:
             raise ValueError('Public supervision budgets must be positive')
         self._precision_runtime = None
@@ -347,11 +365,19 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         if min(self.structured_branch_width, self.calibration_branch_width, self.critic_branch_width) <= 0:
             raise ValueError("Structured branch widths must be positive")
         super().__init__(*args, **kwargs)
+        if self.regret_target_estimator == 'public_reuse_v2':
+            from hulhe_escher.public_reuse_critic import RangeActionCritic
+            self.range_critic = RangeActionCritic(seed=self.feature_replay_seed+121832,
+                                                 **self.public_range_critic_config)
+            self.last_range_critic_fit = {}
         if self.average_policy_loss != GROUPED_SOFT_TARGET_CROSS_ENTROPY:
             raise ValueError("The structured experiment requires grouped policy CE")
 
     def dfs(self, state, traverser, my_reach=1.0, opp_reach=1.0,
             opp_sample_reach=1.0, sample_reach=1.0):
+        if self.regret_target_estimator == 'public_reuse_v2':
+            from hulhe_escher.public_reuse_training import collect_reuse_trajectory
+            return collect_reuse_trajectory(self, traverser)
         if self.regret_target_estimator != 'public_all_hands_v1':
             return super().dfs(state, traverser, my_reach, opp_reach, opp_sample_reach, sample_reach)
         from hulhe_escher.public_supervision_training import collect_public_trajectory
@@ -365,6 +391,19 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
         if self.regret_target_estimator == 'public_all_hands_v1':
             from hulhe_escher.public_supervision_training import STAT_KEYS
             self._architecture_stats.update({key: 0. for key in STAT_KEYS})
+        if self.regret_target_estimator == 'public_reuse_v2':
+            from hulhe_escher.public_reuse_training import STAT_KEYS
+            self._architecture_stats.update({key: 0. for key in STAT_KEYS})
+
+    def _fit_range_critic(self):
+        if self.regret_target_estimator == 'public_reuse_v2':
+            started = time.perf_counter()
+            self.last_range_critic_fit = self.range_critic.train_model(2*self.num_iteration-1)
+            self.last_range_critic_fit['seconds'] = time.perf_counter()-started
+
+    def iteration(self):
+        super().iteration()
+        self._fit_range_critic()
 
     def _regret_target_for_record(self, state, traverser, target):
         if self.regret_target_estimator == "current":
@@ -419,7 +458,7 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
             policy_sampling_seed=self.feature_replay_seed,
             regret_policy_architecture=self.regret_policy_architecture,
         )
-        if self.regret_target_estimator == 'public_all_hands_v1':
+        if self.regret_target_estimator in ('public_all_hands_v1', 'public_reuse_v2'):
             self.ave_policy_trainer.buffer = CompactReservoirBuffer(
                 self.ave_policy_buffer_size, self.infostate_size, self.action_size,
                 device=self.device, seed=self.feature_replay_seed + 100, sample_weights=True)
@@ -457,7 +496,9 @@ class StructuredHULHEGroupedWideUCVEscher(GroupedWideUnbiasedControlVariateEsche
             for player in range(self.num_players)
         ]
         for trainer in self.regret_trainers:
-            trainer.public_supervision = self.regret_target_estimator == 'public_all_hands_v1'
+            trainer.public_supervision = self.regret_target_estimator in ('public_all_hands_v1', 'public_reuse_v2')
+            trainer.public_reuse = self.regret_target_estimator == 'public_reuse_v2'
+            trainer.regret_street_scales = self.regret_street_scales
 
     def init_q_value_trainer(self):
         self.q_value_trainer = StructuredHULHEQEnsemble(

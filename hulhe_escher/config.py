@@ -35,6 +35,11 @@ def validate_config(config):
     optional = {"critic_branch_width", "policy_group_sampling", "regret_policy_architecture",
                 "regret_target_estimator", "public_river_samples", "public_baseline_hands",
                 "public_critic_rows"}
+    reuse_keys = {'public_reuse_exact_probability', 'public_reuse_hand_rows', 'regret_street_scales',
+        'public_range_critic_width', 'public_range_critic_depth', 'public_range_critic_capacity',
+        'public_range_critic_batch_size', 'public_range_critic_train_steps',
+        'public_range_critic_learning_rate', 'public_range_critic_max_age'}
+    optional |= reuse_keys
     if not set(expected) <= set(config) or set(config) - set(expected) - optional:
         raise ValueError("Configuration keys differ from the versioned baseline")
     if "critic_branch_width" in config and (
@@ -63,10 +68,10 @@ def validate_config(config):
     if config.get("policy_group_sampling", "uniform") not in ("uniform", "objective_mass"):
         raise ValueError("Unknown policy_group_sampling")
     estimator = config.get("regret_target_estimator", "current")
-    if estimator not in ("current", "precision_combined_v1", "public_all_hands_v1"):
+    if estimator not in ("current", "precision_combined_v1", "public_all_hands_v1", "public_reuse_v2"):
         raise ValueError("Unknown regret_target_estimator")
     public_keys = {"public_river_samples", "public_baseline_hands", "public_critic_rows"}
-    if estimator == "public_all_hands_v1":
+    if estimator in ("public_all_hands_v1", "public_reuse_v2"):
         if (not public_keys <= config.keys() or config['use_residual_calibration']
                 or config['sampling_uniform_floor_mass'] != 1.0
                 or config['policy_group_sampling'] != 'objective_mass'
@@ -80,6 +85,24 @@ def validate_config(config):
             raise ValueError('Version 1 fixes one independent public river draw per chance boundary')
     elif public_keys & config.keys():
         raise ValueError('Public supervision options require public_all_hands_v1')
+    if estimator == 'public_reuse_v2':
+        if not reuse_keys <= config.keys():
+            raise ValueError('Public reuse requires its complete versioned settings')
+        if config['regret_street_scales'] != [1., 4., 16., 32.]:
+            raise ValueError('Public reuse v2 fixes positive regret street scales')
+        probability = config['public_reuse_exact_probability']
+        if type(probability) not in (float,int) or not math.isfinite(probability) or not 0 <= probability <= 1:
+            raise ValueError('Invalid exact river probability')
+        for key in reuse_keys - {'regret_street_scales','public_reuse_exact_probability','public_range_critic_learning_rate'}:
+            if type(config[key]) is not int or config[key] < 1:
+                raise ValueError(key+' must be a positive integer')
+        if config['public_reuse_hand_rows'] > 990:
+            raise ValueError('Hand thinning must use a fixed count no larger than any street hand set')
+        rate = config['public_range_critic_learning_rate']
+        if type(rate) not in (int,float) or not math.isfinite(rate) or rate <= 0:
+            raise ValueError('Invalid public range critic learning rate')
+    elif reuse_keys & config.keys():
+        raise ValueError('Public reuse options require public_reuse_v2')
     if estimator == "precision_combined_v1" and (
             config["fixed_control_variate_beta"] != 1.0
             or config["sampling_uniform_floor_mass"] != .2
@@ -147,13 +170,13 @@ def make_solver(config=None, *, seed=0, workers=1):
     else:
         solver = ParallelStructuredGroupedUCVEscher(
             **kwargs, parallel_num_workers=workers, parallel_run_seed=seed,
-            parallel_collection_chunk_size=(workers if config.get('regret_target_estimator') == 'public_all_hands_v1'
+            parallel_collection_chunk_size=(workers if config.get('regret_target_estimator') in ('public_all_hands_v1','public_reuse_v2')
                                             else min(1200, config["num_traversals"])),
             # A complete all-hand turn payload can exceed the legacy 128 MiB
             # store by itself. Bound dispatch to one episode per worker and
             # reserve enough shared memory for the eight-worker production run.
             parallel_ray_object_store_memory=(2 * 1024**3
-                if config.get('regret_target_estimator') == 'public_all_hands_v1'
+                if config.get('regret_target_estimator') in ('public_all_hands_v1','public_reuse_v2')
                 else 128 * 1024**2),
             parallelize_independent_learners=False, parallel_cache_actor_snapshots=True)
     for key, value in runtime.items():

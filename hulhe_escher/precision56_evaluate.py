@@ -24,12 +24,15 @@ def panel(specs, matchups, coefficients, output, *, alpha, seed, workers, second
           smoke=False, descriptive=False):
     """Freeze pilot-planned size; never shrink a sample to fit remaining runtime."""
     output = Path(output); output.mkdir(parents=True, exist_ok=False)
-    deadline = time.monotonic()+seconds
+    if seconds is not None and (not np.isfinite(seconds) or seconds <= 0):
+        raise ValueError('Evaluation seconds must be positive and finite or None')
+    deadline = None if seconds is None else time.monotonic()+seconds
     pilot_count, minimum, maximum = (4, 8, 8) if smoke else (10000, 100000, 1000000)
     report = dict(status='STARTING', result=None, smoke=smoke)
     write_json(output/'design.json', dict(policies=specs, matchups=matchups,
         contrast=coefficients, alpha=alpha, pilot_seed=seed, confirmation_seed=seed+1,
         pilot_pairs=pilot_count, minimum=minimum, maximum=maximum, workers=workers,
+        wall_seconds=seconds, sample_completion_required=seconds is None,
         inference_scope='Fixed trained policies; not training-seed uncertainty',
         unit='Per-deal contrast of seat-swapped pair averages, in big blinds'))
     main = []
@@ -46,7 +49,8 @@ def panel(specs, matchups, coefficients, output, *, alpha, seed, workers, second
             plan.update(pilot_excluded=True, pilot_groups_per_second=rate,
                 expected_confirmation_seconds=plan['selected']/rate,
                 sample_not_reduced_for_runtime=True)
-            plan['full_selected_sample_fits'] = plan['selected']/rate <= .8*max(0, deadline-time.monotonic())
+            plan['full_selected_sample_fits'] = (True if deadline is None else
+                plan['selected']/rate <= .8*max(0, deadline-time.monotonic()))
             report['plan'] = plan
             write_json(output/'plan.json', plan)
             if not plan['full_selected_sample_fits']:
