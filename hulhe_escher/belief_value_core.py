@@ -329,19 +329,39 @@ class TeacherResult:
         return self.target
 
 
-def river_teacher(pbs, *, iterations=4096, audit_iterations=8192, seed=0, deadline=None):
+def river_teacher(pbs, *, iterations=4096, audit_iterations=8192, seed=0, deadline=None,
+                  reference_audit=None):
     """Complete signed linear CFR-D, with independent CFR+ profile assessment.
 
 The optional larger reference solve audits convergence; it never substitutes
 its average-profile values for the ReBeL iteration-mean training target.
 ``iterations`` counts alternating player updates; reference iterations are
 two-player CFR+ rounds and are separately recorded.
+
+An immutable audit of this same public belief may be reused while increasing
+the CFR-D budget. The two solvers have different algorithms and iteration
+units: the reference budget need not increase with the teaching budget. Its
+own convergence diagnostic remains the criterion for reference quality.
+Callers must bind a reused audit to the exact public belief and source digest.
 """
     _validate_kind(pbs, 'river')
     if type(audit_iterations) is not int or audit_iterations < 0:
         raise ValueError('Reference iterations must be a nonnegative integer')
-    if audit_iterations and audit_iterations < iterations:
-        raise ValueError('Independent reference budget must be at least the teacher budget')
+    if reference_audit is not None:
+        reference_report = deepcopy(reference_audit['diagnostics'])
+        if (not audit_iterations or reference_report.get('algorithm') != 'independent_CFR_plus'
+                or reference_report.get('two_player_rounds') != audit_iterations):
+            raise ValueError('Reused independent reference budget or algorithm mismatch')
+        gap = reference_report.get('profile', {}).get('nash_conv_bb')
+        if gap is None or not np.isfinite(gap) or gap < 0:
+            raise ValueError('Reused independent reference must have a finite convergence diagnostic')
+        reference_values = reference_audit.get('values')
+        if reference_values is not None:
+            reference_values = np.asarray(reference_values, dtype=np.float64)
+            if (reference_values.shape != (2, NUM_HANDS)
+                    or not np.isfinite(reference_values).all()
+                    or np.any(reference_values[:, ~pbs.valid_hands] != 0)):
+                raise ValueError('Reused independent reference values are invalid')
     from .river_learning_data import solve_teacher, profile_diagnostics
     cards = RiverCards(pbs.board)
     kernel = _RobustRiverKernel(cards)
@@ -366,8 +386,20 @@ two-player CFR+ rounds and are separately recorded.
         iterations=iterations, player_updates=iterations // 2,
         terminal_values='exact_all_hand_blocker_aware', teacher=profile_diagnostics(cards, root, profile, reaches, check),
         search=result.diagnostics, reference=None, convergence_claim=False)
-    reference_values = None
-    if audit_iterations:
+    if reference_audit is not None:
+        # Old records retained the reference convergence report but not its
+        # full-hand values. Never carry their old target discrepancy forward
+        # as though it assessed the newly refined teaching target.
+        reference_report.pop('target_vs_reference_profile', None)
+        reference_report.update(reused=True,
+            reused_source_sha256=reference_audit['source_sha256'],
+            target_comparison_available=reference_values is not None)
+        if reference_values is not None:
+            reference_report['target_vs_reference_profile'] = value_metrics(
+                pbs, result.value_target, reference_values)
+            reference_values = reference_values.copy()
+        diagnostic['reference'] = reference_report
+    elif audit_iterations:
         reference, report = solve_teacher(cards, root, nodes, reaches, audit_iterations,
                                          average_delay=min(16, audit_iterations // 4), check=check)
         reference_values = np.zeros((2, NUM_HANDS))
@@ -379,6 +411,11 @@ two-player CFR+ rounds and are separately recorded.
             profile=report['snapshots'][str(audit_iterations)],
             target_vs_reference_profile=value_metrics(pbs, result.value_target, reference_values),
             target_definitions_differ_at_finite_budget=True)
+    else:
+        reference_values = None
+    if (not np.isfinite(result.value_target).all()
+            or not np.isfinite(diagnostic['teacher']['nash_conv_bb'])):
+        raise FloatingPointError('Nonfinite river teaching target or convergence diagnostic')
     _check(deadline)
     return TeacherResult(result.value_target.copy(), diagnostic, result, reference_values)
 

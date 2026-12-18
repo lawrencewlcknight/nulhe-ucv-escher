@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 import hulhe_escher.belief_value_experiment as experiment
-from hulhe_escher.belief_value_protocol import (specification, resume_specification,
-    protocol_digest, RESUME_MIGRATION, RESUME_STATE_SHA256, RESUME_SOURCE_FINGERPRINT)
+from hulhe_escher.belief_value_protocol import (specification, resume_specification, refinement_specification,
+    protocol_digest, RESUME_MIGRATION, RESUME_STATE_SHA256, RESUME_SOURCE_FINGERPRINT,
+    REFINEMENT_MIGRATION, REFINEMENT_STATE_SHA256, REFINEMENT_SOURCE_FINGERPRINT)
 from hulhe_escher.belief_value_preflight import fixtures
 from hulhe_escher.belief_value_training import atomic_pickle, FamilyPartition, capture_rng
 from hulhe_escher.checkpointing import sha256_file
@@ -252,12 +253,13 @@ def test_soft_training_target_finishes_mandatory_and_started_refresh_generations
     assert experiment.continue_refresh({'stage': 'refresh', 'generation': 1}, design, **options)
 
 
-def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(tmp_path, monkeypatch):
+@pytest.mark.parametrize('refinement', [False, True])
+def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(tmp_path, monkeypatch, refinement):
     import hulhe_escher.belief_value_preflight as preflight
     import hulhe_escher.belief_value_evaluate as evaluation
     policy = tmp_path/'policy'
     policy.write_bytes(b'fixed')
-    design = resume_specification(False)
+    design = refinement_specification(False) if refinement else resume_specification(False)
     clock = [1.]
     monkeypatch.setattr(experiment.time, 'monotonic', lambda: clock[0])
     state = dict(output='/old', stage='river_collect', active_seconds=design['training_seconds']+10.,
@@ -272,6 +274,8 @@ def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(t
         def freeze(self):
             return self
     learners = {kind: Learner() for kind in ('river', 'turn_boundary')}
+    for kind, learner in learners.items():
+        learner.kind = kind
     monkeypatch.setattr(experiment, 'restore_checkpoint', lambda *args: (deepcopy(state), learners))
     def checked_preflight(*args, **kwargs):
         assert kwargs['deadline'] == math.inf
@@ -302,7 +306,8 @@ def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(t
     def fit(learner, *args, **kwargs):
         assert kwargs['deadline'] == math.inf
         learner.steps += 1
-        return {'passed': True}
+        return dict(passed=not refinement, warning=refinement,
+                    gate=dict(passed=not refinement, metrics={'value_mse_bb2': 1.}))
     def save(root, label, state, learners, design, **kwargs):
         assert kwargs['verification_seconds'] is None
         assert state['last_recovery_active_seconds'] == state['active_seconds']
@@ -310,13 +315,20 @@ def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(t
         return {'verified': True}
     monkeypatch.setattr(experiment, 'collect_panel', collect)
     monkeypatch.setattr(experiment, 'generate_targets', targets)
+    def cached(pool, state, design, panel, kind, *, key, **kwargs):
+        rows = targets(pool, state, design, panel, kind, **kwargs)
+        state['records'][key] = rows
+        return rows
+    monkeypatch.setattr(experiment, 'cached_targets', cached)
+    monkeypatch.setattr(experiment, 'refine_teacher_targets', lambda pool, state, design, rows, **kwargs:
+        (rows, {'passed': False, 'failures': [{'teacher_nash_conv_bb': .002}]}))
     monkeypatch.setattr(experiment, 'checked_fit', fit)
     monkeypatch.setattr(experiment, 'save_checkpoint', save)
     monkeypatch.setattr(experiment, '_export', lambda learner, root, kind, generation, state:
         dict(path=str(root/f'{kind}.pt'), sha256=kind+str(generation)))
     monkeypatch.setattr(experiment, 'teacher_gate', lambda *args, **kwargs: {'passed': True})
     monkeypatch.setattr(experiment, 'reference_metrics', lambda *args: {'reference': {}})
-    monkeypatch.setattr(experiment, 'model_gate', lambda *args: {'passed': True})
+    monkeypatch.setattr(experiment, 'model_gate', lambda *args: {'passed': not refinement})
     monkeypatch.setattr(experiment, 'value_metrics', lambda *args: {'roots': 1})
     monkeypatch.setattr(experiment, 'load_example', lambda *args: (0, 0))
     monkeypatch.setattr(experiment, 'partition_audit', lambda *args: {'passed': True})
@@ -329,6 +341,10 @@ def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(t
         resume='P8', design=design)
     assert result['status'] == 'COMPLETE'
     assert result['completed_generations'] == 1
+    assert result['quality_goals_met'] is (not refinement)
+    if refinement:
+        assert len(result['quality_warnings']) == 8
+        assert result['evaluation']['sample_complete'] is False
     assert result['actual_active_seconds'] > design['training_seconds']
     assert calls.count(('collect', 0)) == calls.count(('collect', 1)) == 1
     assert learners['river'].steps == learners['turn_boundary'].steps == 2
@@ -341,6 +357,49 @@ def test_completion_resume_finishes_all_stages_past_target_and_caps_evaluation(t
         assert label in labels
     assert recoveries[-1][1]['stage'] == 'training_complete'
     assert recoveries[-1][1]['recovery_sequence'] == len(recoveries)
+
+
+def _refinement_migration_fixture():
+    old = resume_specification(False)
+    state = dict(output='/old', source_fingerprint=REFINEMENT_SOURCE_FINGERPRINT,
+        active_seconds=46169., stage='river_labels', generation=0, work=None,
+        next_task_id=8192, completed_tasks=8192, resume_migration={'migration': RESUME_MIGRATION},
+        records={'river_anchors': [dict(root_key=str(i)) for i in range(2560)]})
+    payload = dict(design=old, design_sha256=protocol_digest(old),
+        source_fingerprint=REFINEMENT_SOURCE_FINGERPRINT, state=state,
+        learner_digests={'river': 'unchanged', 'turn_boundary': 'unchanged'}, rng=capture_rng())
+    manifest = dict(verified=True, label='DIAGNOSTIC', sha256=REFINEMENT_STATE_SHA256,
+                    actual_active_seconds=46173.99636487001)
+    return manifest, payload
+
+
+def test_refinement_migration_preserves_completed_work_and_lists_quality_changes_only():
+    manifest, payload = _refinement_migration_fixture()
+    before = experiment.state_digest(payload)
+    audit = experiment.validate_resume_migration(manifest, payload, refinement_specification(False),
+                                                 REFINEMENT_MIGRATION)
+    assert experiment.state_digest(payload) == before
+    assert audit['source_checkpoint'] == 'DIAGNOSTIC'
+    assert audit['retained_actual_active_seconds'] == manifest['actual_active_seconds']
+    assert audit['roots_seeds_partitions_learners_rng_counters_preserved']
+    assert all(row['path'] == 'protocol' or row['path'].startswith('quality_refinement')
+               for row in audit['changes'])
+
+
+@pytest.mark.parametrize('invalid', ['state', 'source', 'stage', 'elapsed', 'targets', 'work', 'old_design', 'new_design'])
+def test_refinement_migration_rejects_unapproved_or_incomplete_state(invalid):
+    manifest, payload = _refinement_migration_fixture()
+    design = refinement_specification(False)
+    if invalid == 'state': manifest['sha256'] = 'wrong'
+    elif invalid == 'source': payload['source_fingerprint'] = 'wrong'
+    elif invalid == 'stage': payload['state']['stage'] = 'river_fit'
+    elif invalid == 'elapsed': manifest['actual_active_seconds'] += 1
+    elif invalid == 'targets': payload['state']['records']['river_anchors'].pop()
+    elif invalid == 'work': payload['state']['work'] = {'cursor': 1}
+    elif invalid == 'old_design': payload['design']['data']['teacher_iterations'] *= 2
+    else: design['quality_refinement']['teacher_budgets'] = [8]
+    with pytest.raises(ValueError):
+        experiment.validate_resume_migration(manifest, payload, design, REFINEMENT_MIGRATION)
 
 
 @pytest.mark.parametrize('failure_stage', ['river_labels', 'river_fit'])

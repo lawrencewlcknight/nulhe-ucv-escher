@@ -101,6 +101,143 @@ def test_p8_resume_has_no_task_abort_timer_and_stages_pinned_recovery(tmp_path, 
     assert calls[-1][:4] == ['gcloud', 'batch', 'jobs', 'submit']
 
 
+def test_diagnostic_refinement_preserves_old_protocols_and_quality_thresholds():
+    from hulhe_escher.belief_value_protocol import (resume_specification,
+        refinement_specification, REFINEMENT_PROTOCOL)
+    original = specification()
+    completed = resume_specification()
+    design = refinement_specification()
+    assert validate_specification(design) == design
+    assert design['protocol'] == REFINEMENT_PROTOCOL
+    assert design['data'] == completed['data']
+    assert design['model_gate'] == completed['model_gate']
+    assert design['training'] == completed['training']
+    assert design['evaluation'] == completed['evaluation']
+    assert design['quality_refinement'] == dict(teacher_budgets=[16384, 65536],
+        extra_fit_steps=[8000, 16000], finite_threshold_misses='report_and_continue',
+        preserve_valid_targets=True)
+    assert 'quality_refinement' not in completed and 'quality_refinement' not in original
+    design['data']['teacher_nash_conv_tolerance_bb'] = 1.
+    with pytest.raises(ValueError, match='locked protocol'):
+        validate_specification(design)
+    assert specification() == original and resume_specification() == completed
+    smoke = refinement_specification(True)
+    assert smoke['quality_refinement']['teacher_budgets'] == [8, 16]
+    assert smoke['quality_refinement']['extra_fit_steps'] == [4, 8]
+    assert validate_specification(smoke, allow_smoke=True) == smoke
+
+
+def test_diagnostic_bundle_pins_latest_targets_and_retains_no_abort_timers(tmp_path, monkeypatch):
+    from hulhe_escher.belief_value_protocol import (
+        REFINEMENT_STATE_SHA256, REFINEMENT_MANIFEST_SHA256, REFINEMENT_SOURCE_FINGERPRINT)
+    monkeypatch.setattr(launcher, 'source_archive', small_archive)
+    directory = tmp_path/'refinement'
+    plan = launcher.build_bundle(directory, run_name=PREFIX+'refinement-test', resume_diagnostic=True)
+    assert launcher.validate_prepared(directory) == plan
+    assert plan['resume_diagnostic'] is True and not plan.get('resume_p8')
+    source = plan['recovery_source']
+    assert source['checkpoint'] == 'DIAGNOSTIC'
+    assert source['source_fingerprint'] == REFINEMENT_SOURCE_FINGERPRINT
+    assert source['files']['state.pkl']['sha256'] == REFINEMENT_STATE_SHA256
+    assert source['files']['state.pkl']['bytes'] == 253595633
+    assert source['files']['manifest.json']['sha256'] == REFINEMENT_MANIFEST_SHA256
+    assert source['files']['manifest.json']['bytes'] == 790
+    assert '--resume-diagnostic' in (directory/'batch.sh').read_text()
+    task = json.loads((directory/'job.json').read_text())['taskGroups'][0]['taskSpec']
+    assert 'maxRunDuration' not in task
+    assert plan['training_target_is_soft'] and plan['max_task_seconds'] is None
+    assert plan['evaluation_groups_per_comparison'] == 256
+    assert plan['evaluation_max_hours'] == 10
+    calls = []
+    monkeypatch.setattr(launcher, 'verify_cloud_destination', lambda *a, **k: None)
+    monkeypatch.setattr(launcher.subprocess, 'run', lambda command, **kw: calls.append(command))
+    launcher.submit(directory)
+    for name in ('manifest.json', 'state.pkl'):
+        command = next(command for command in calls if command[-1] ==
+            plan['uri']+'/inputs/recovery/DIAGNOSTIC/'+name)
+        assert command[-2] == source['files'][name]['uri']
+        assert '--if-generation-match=0' in command
+    assert calls[-1][:4] == ['gcloud', 'batch', 'jobs', 'submit']
+
+
+def test_diagnostic_resume_refuses_source_destination_and_conflicting_recoveries(tmp_path):
+    from hulhe_escher.belief_value_protocol import REFINEMENT_RUN
+    with pytest.raises(ValueError, match='overwrite its source'):
+        launcher.build_bundle(tmp_path/'source', run_name=REFINEMENT_RUN, resume_diagnostic=True)
+    with pytest.raises(ValueError, match='exactly one'):
+        launcher.build_bundle(tmp_path/'mixed', run_name=PREFIX+'test',
+            resume_p8=True, resume_diagnostic=True)
+
+
+def test_diagnostic_cloud_passes_explicit_refinement_migration_without_timers(tmp_path, monkeypatch):
+    from hulhe_escher.train import write_json
+    from hulhe_escher.belief_value_protocol import REFINEMENT_MIGRATION
+    root = tmp_path/'cloud'
+    monkeypatch.setattr(cloud, 'prepare_source', lambda *a: tmp_path/'P320.pkl')
+    recovery_calls = []
+    def recovery(*args, **kwargs):
+        recovery_calls.append((args, kwargs))
+        return tmp_path/'DIAGNOSTIC'
+    monkeypatch.setattr(cloud, 'prepare_recovery', recovery)
+    monkeypatch.setattr(cloud, 'verify_inputs', lambda *a: None)
+    monkeypatch.setattr(cloud, 'verify_build', lambda *a: {'verified': True})
+    monkeypatch.setattr(cloud, 'storage', lambda *a: None)
+    monkeypatch.setattr(cloud, 'publish', lambda *a, **kw: None)
+    calls = []
+    def child(command, log, **kwargs):
+        calls.append((command, kwargs))
+        if 'hulhe_escher.belief_value_experiment' in command:
+            (root/'results/experiment').mkdir()
+            write_json(root/'results/experiment/report.json', dict(status='SCREEN_BUDGET_COMPLETE'))
+        return dict(returncode=0, timed_out=False)
+    monkeypatch.setattr(cloud, 'run_child', child)
+    uri = DEFAULT_BUCKET+'/'+PREFIX+'refinement-test'
+    status = cloud.run_cloud(str(root), uri, uri+'/inputs', resume_diagnostic=True)
+    assert recovery_calls[0][1] == {'diagnostic': True}
+    assert all(kwargs['timeout'] is None for _, kwargs in calls)
+    command = calls[-1][0]
+    assert '--completion-driven' in command and '--refine-quality' in command
+    assert command[command.index('--resume-migration')+1] == REFINEMENT_MIGRATION
+    assert command[command.index('--resume')+1] == str(tmp_path/'DIAGNOSTIC')
+    assert status['status'] == 'COMPLETE' and status['evaluation_max_hours'] == 10
+    assert status['recovery_source']['checkpoint'] == 'DIAGNOSTIC'
+
+
+def test_diagnostic_analysis_manifest_uses_same_safe_download_allowlist():
+    from hulhe_escher.belief_value_protocol import REFINEMENT_PROTOCOL
+    rows = [dict(path='experiment/report.json', bytes=2, sha256='0'*64)]
+    assert downloader.validate_manifest(dict(protocol=REFINEMENT_PROTOCOL, files=rows)) == rows
+
+
+@pytest.mark.parametrize('mutation', [None, 'state', 'identity'])
+def test_diagnostic_recovery_is_verified_before_use(tmp_path, monkeypatch, mutation):
+    state = b'opaque pinned recovery bytes; never deserialize in the cloud wrapper'
+    state_sha = hashlib.sha256(state).hexdigest()
+    manifest = dict(verified=True, label='DIAGNOSTIC', sha256=state_sha,
+        source_fingerprint='original-fingerprint')
+    if mutation == 'identity':
+        manifest['source_fingerprint'] = 'wrong-fingerprint'
+    raw = json.dumps(manifest).encode()
+    source = dict(checkpoint='DIAGNOSTIC', source_fingerprint='original-fingerprint', files={
+        'manifest.json': dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw)),
+        'state.pkl': dict(sha256=state_sha, bytes=len(state))})
+    monkeypatch.setattr(cloud, 'refinement_source_spec', lambda: source)
+    calls = []
+    def copy(command, uri, destination):
+        calls.append(uri)
+        Path(destination).write_bytes(raw if uri.endswith('manifest.json') else
+            state + (b'corruption' if mutation == 'state' else b''))
+    monkeypatch.setattr(cloud, 'storage', copy)
+    if mutation:
+        with pytest.raises(ValueError, match='checksum/size mismatch|recovery identity'):
+            cloud.prepare_recovery(tmp_path/'DIAGNOSTIC', 'gs://bucket/run/inputs', diagnostic=True)
+    else:
+        result = cloud.prepare_recovery(tmp_path/'DIAGNOSTIC', 'gs://bucket/run/inputs', diagnostic=True)
+        assert (result/'state.pkl').read_bytes() == state
+    assert calls == ['gs://bucket/run/inputs/recovery/DIAGNOSTIC/'+name
+                     for name in ('manifest.json', 'state.pkl')]
+
+
 def test_resume_cloud_passes_no_training_timer_and_explicit_migration(tmp_path, monkeypatch):
     from hulhe_escher.train import write_json
     root = tmp_path/'cloud'

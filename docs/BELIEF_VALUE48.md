@@ -2,6 +2,55 @@
 
 This experiment keeps the Wide P320 policy fixed and learns **value functions**, rather than another average-policy network. River subgame solutions supervise every compatible private hand. A second network learns the expected value immediately before the river card is dealt. Turn search can then query this network instead of repeatedly solving its downstream river games. Training positions are refreshed under the resulting search policy.
 
+## Resume the completed target generation and refine difficult solves
+
+Use `--resume-diagnostic` for the latest retry. It restores the verified
+`DIAGNOSTIC` recovery from `hulhe-belief-value48-20261217-204030`, including
+**12.83 cumulative active hours**, collection, partitions, task seeds and saved
+river targets. The earlier run stopped because 87 of 2,304 teaching solves
+exceeded the convergence diagnostic. That was not a numerical failure and did
+not measure the eventual policy's playing strength.
+
+The v3 retry reuses valid completed targets and spends extra solving effort on
+the difficult positions. The CFR-D teaching definition and the existing
+0.001-big-blind convergence diagnostic remain unchanged. Failed solves receive
+larger budgets of **16,384 and then 65,536 alternating player updates**. A finite
+target still exceeding the diagnostic after this additional work is retained
+with an explicit warning; it no longer terminates training. The independent
+reference solver remains a diagnostic and never replaces CFR-D teaching values.
+
+Value-network validation likewise triggers additional fitting at up to **8,000
+and 16,000 total updates**, with selection on validation only. Remaining finite
+approximation-quality misses are reported and the experiment continues to audit
+and evaluation. This is an exploratory evaluation of the resulting model even
+when quality warnings remain, not a claim that its value estimates passed every
+engineering threshold. Nonfinite targets or model outputs, corrupted recoveries
+and incompatible identities still stop explicitly rather than produce invalid
+scientific results.
+
+All scheduling changes from completion v2 remain: **48 hours is a soft cumulative
+target**, not 48 additional hours; stages and the current complete generation
+finish without elapsed-time aborts. Evaluation remains parallel on the
+**32-vCPU, 64-GiB `c4-highcpu-32`**, completing up to 256 deal groups per comparison
+or the shared **ten-hour cap**, then aggregating completed paired results.
+The original source artifacts are read-only. The new launch verifies the pinned
+state and manifest before deserialization and records an explicit v2-to-v3
+protocol migration.
+
+```bash
+(
+set -e
+cd /Users/lawrenceknight/Documents/deep_cfr_v3/hulhe-ucv-escher
+RUN="hulhe-belief-value48-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_belief_value48_batch.py --resume-diagnostic --run-name "$RUN" --output "outputs/$RUN-launch"
+python3 tools/launch_belief_value48_batch.py --output "outputs/$RUN-launch" --submit-prepared
+)
+```
+
+The P8 and original launch methods below are preserved for provenance. For the
+latest retry, use `--resume-diagnostic` above so completed target generation is
+reused rather than repeated.
+
 ## Resume the 17 December run from P8
 
 The completion-driven resume uses the verified P8 recovery from

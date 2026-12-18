@@ -232,15 +232,23 @@ def value_metrics(model, examples):
         maximum = max(maximum, float(np.max(np.abs(difference[weights > 0]))))
     if not errors:
         raise ValueError('Validation requires held-out public roots')
-    return dict(roots=len(errors), value_mse_bb2=float(np.mean(errors)),
+    report = dict(roots=len(errors), value_mse_bb2=float(np.mean(errors)),
                 value_rmse_bb=float(np.sqrt(np.mean(errors))),
                 value_mae_bb=float(np.mean(absolute)), maximum_absolute_error_bb=maximum,
                 normalized_rmse=float(np.sqrt(np.mean(normalized))),
                 root_normalized_rmse_p95=float(np.quantile(np.sqrt(normalized), .95)),
                 zero_value_mse_bb2=float(np.mean(zero)))
+    _validate_value_metrics(report)
+    return report
+
+
+def _validate_value_metrics(metrics):
+    if any(not np.isfinite(value) or value < 0 for value in metrics.values()):
+        raise FloatingPointError('Nonfinite or negative value-fit validation metrics')
 
 
 def model_gate(metrics, settings):
+    _validate_value_metrics(metrics)
     checks = dict(normalized_rmse=metrics['normalized_rmse'] <= settings['max_normalized_rmse'],
         root_p95=metrics['root_normalized_rmse_p95'] <= settings['max_root_normalized_rmse_p95'],
         better_than_zero=(not settings['require_better_than_zero'] or
@@ -266,7 +274,8 @@ def add_training_examples(learner, records):
 
 
 def fit_value(learner, training_records, validation_records, settings, *, deadline,
-              anchors=(), refresh=False, anchor_fraction=.25):
+              anchors=(), refresh=False, anchor_fraction=.25, quality_gate=None,
+              fallback_steps=()):
     """Select completed optimizer budget by validation, keeping audit sealed."""
     if any(row['split'] != 'validation' for row in validation_records):
         raise ValueError('Model selection requires validation-only records')
@@ -276,9 +285,21 @@ def fit_value(learner, training_records, validation_records, settings, *, deadli
         learner.replay = _AnchoredReplay(original_replay, training_records, anchors, anchor_fraction)
     validation = [load_example(row) for row in validation_records]
     budgets = [int(settings['refresh_steps'])] if refresh else list(settings['fit_steps'])
+    if not budgets or any(type(value) is not int or value < 1 for value in budgets):
+        raise ValueError('Fit budgets must be positive integers')
+    fallbacks = list(fallback_steps)
+    if (any(type(value) is not int or value < 1 for value in fallbacks)
+            or any(a >= b for a, b in zip(budgets + fallbacks, (budgets + fallbacks)[1:]))):
+        raise ValueError('Fit and fallback budgets must increase')
+    if fallbacks and quality_gate is None:
+        raise ValueError('Additional fit budgets require a validation quality goal')
+    base_budget = budgets[-1]
     history, selected, selected_error, finished = [], None, float('inf'), 0
+    selected_metrics = None
     try:
-        for budget in budgets:
+        for budget in budgets + fallbacks:
+            if budget > base_budget and model_gate(selected_metrics, quality_gate)['passed']:
+                break
             if budget <= finished:
                 raise ValueError('Fit budgets must increase')
             while finished < budget:
@@ -286,17 +307,23 @@ def fit_value(learner, training_records, validation_records, settings, *, deadli
                     if selected is None:
                         raise TimeoutError('No complete validation budget before stage deadline')
                     learner.load_state_dict(selected)
-                    return dict(status='TIME_LIMIT', history=history, selected_steps=history[-1]['selected_steps'])
+                    return dict(status='TIME_LIMIT', history=history, selected_steps=history[-1]['selected_steps'],
+                                total_updates=finished, extra_budget_used=finished > base_budget,
+                                extra_updates=max(0, finished-base_budget))
                 learner.fit(batch_size=int(settings['batch_size']), steps=1)
                 finished += 1
             metrics = value_metrics(learner.freeze(), validation)
+            _validate_value_metrics(metrics)
             if metrics['value_mse_bb2'] < selected_error:
                 selected, selected_error = learner.state_dict(), metrics['value_mse_bb2']
                 selected_steps = finished
+                selected_metrics = metrics
             history.append(dict(steps=finished, selected_steps=selected_steps, **metrics))
         learner.load_state_dict(selected)
         return dict(status='COMPLETE', history=history, selected_steps=selected_steps,
                     selection='validation_value_mse_only', audit_opened=False,
+                    total_updates=finished, extra_budget_used=finished > base_budget,
+                    extra_updates=max(0, finished-base_budget),
                     anchor_sampling_fraction=anchor_fraction if anchors else 0.)
     finally:
         learner.replay = original_replay
@@ -377,10 +404,38 @@ def execute_task(task):
         result = collect_episode(_WORKER['policy'], model, _WORKER['design'],
                                  seed=task['seed'], deadline=deadline)
     elif kind == 'river':
-        solved = river_teacher(task['pbs'], iterations=settings['teacher_iterations'],
-            audit_iterations=settings['reference_iterations'], seed=task['seed'], deadline=deadline)
+        teacher_iterations = task.get('teacher_iterations', settings['teacher_iterations'])
+        reference_iterations = task.get('reference_iterations', settings['reference_iterations'])
+        reference_audit = None
+        refinement = task.get('refinement_source')
+        previous = None
+        if refinement is not None:
+            if sha256_file(refinement['path']) != refinement['sha256']:
+                raise ValueError('Immutable river refinement source changed')
+            if task.get('output') and Path(task['output']).resolve() == Path(refinement['path']).resolve():
+                raise ValueError('River refinement must not overwrite its immutable source')
+            with Path(refinement['path']).open('rb') as handle:
+                previous = pickle.load(handle)
+            if (previous.get('kind') != 'river' or previous.get('seed') != task['seed']
+                    or previous['pbs'].public_key != task['pbs'].public_key
+                    or not np.array_equal(previous['pbs'].reach, task['pbs'].reach)):
+                raise ValueError('River refinement must preserve its public belief and original seed')
+            if teacher_iterations <= previous['diagnostics']['iterations']:
+                raise ValueError('River refinement must increase the teaching budget')
+            if task.get('reuse_reference', True) and previous['diagnostics'].get('reference') is not None:
+                reference_audit = dict(diagnostics=previous['diagnostics']['reference'],
+                    values=previous.get('reference_values'), source_sha256=refinement['sha256'])
+        solved = river_teacher(task['pbs'], iterations=teacher_iterations,
+            audit_iterations=reference_iterations, seed=task['seed'], deadline=deadline,
+            reference_audit=reference_audit)
         target = check_target(task['pbs'], solved.target)
-        result = dict(pbs=task['pbs'], target=target, diagnostics=solved.diagnostics)
+        result = dict(pbs=task['pbs'], target=target, diagnostics=solved.diagnostics,
+                      reference_values=solved.reference_values)
+        if previous is not None:
+            result['diagnostics']['refinement'] = dict(source_sha256=refinement['sha256'],
+                source_task_id=previous['task_id'], previous_iterations=previous['diagnostics']['iterations'],
+                previous_nash_conv_bb=previous['diagnostics']['teacher']['nash_conv_bb'],
+                same_public_belief=True, same_seed=True)
     elif kind == 'decision_reference':
         result = decision_reference(task['pbs'], _frozen_model(**task['model']),
                                     _WORKER['policy'], _WORKER['design'], deadline=deadline)

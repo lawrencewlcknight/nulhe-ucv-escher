@@ -159,6 +159,51 @@ def test_river_teacher_uses_rebel_iteration_mean_and_independent_profile_audit()
     assert teacher.diagnostics['teacher']['nash_conv_bb'] >= 0
 
 
+def test_refined_teacher_retains_iteration_mean_and_reuses_immutable_reference(monkeypatch):
+    from copy import deepcopy
+    from hulhe_escher import river_learning_data
+    pbs = river()
+    initial = river_teacher(pbs, iterations=4, audit_iterations=8, seed=29)
+    saved_report = deepcopy(initial.diagnostics['reference'])
+    expected = river_teacher(pbs, iterations=16, audit_iterations=0, seed=29)
+    monkeypatch.setattr(river_learning_data, 'solve_teacher',
+        lambda *args, **kwargs: pytest.fail('A passing immutable reference must not be solved again'))
+    refined = river_teacher(pbs, iterations=16, audit_iterations=8, seed=29,
+        reference_audit=dict(diagnostics=initial.diagnostics['reference'],
+            values=initial.reference_values, source_sha256='immutable-source'))
+    np.testing.assert_array_equal(refined.target, expected.target)
+    assert initial.diagnostics['reference'] == saved_report
+    reference = refined.diagnostics['reference']
+    assert reference['reused'] and reference['target_comparison_available']
+    assert reference['profile'] == saved_report['profile']
+    assert reference['two_player_rounds'] == 8
+    assert reference['target_vs_reference_profile'] != saved_report['target_vs_reference_profile']
+    np.testing.assert_array_equal(refined.reference_values, initial.reference_values)
+    assert not np.shares_memory(refined.reference_values, initial.reference_values)
+    legacy = river_teacher(pbs, iterations=16, audit_iterations=8, seed=29,
+        reference_audit=dict(diagnostics=saved_report, source_sha256='legacy-source'))
+    assert not legacy.diagnostics['reference']['target_comparison_available']
+    assert 'target_vs_reference_profile' not in legacy.diagnostics['reference']
+    assert legacy.reference_values is None
+    np.testing.assert_array_equal(legacy.target, refined.target)
+
+
+def test_teacher_and_independent_reference_have_separate_budget_units():
+    # Alternating signed CFR-D updates and CFR+ two-player rounds are not
+    # interchangeable. A stronger teacher need not rerun a passing reference.
+    result = river_teacher(river(), iterations=8, audit_iterations=4)
+    assert result.diagnostics['iterations'] == 8
+    assert result.diagnostics['reference']['two_player_rounds'] == 4
+
+
+def test_refinement_rejects_nonfinite_reference_before_solving():
+    report = dict(algorithm='independent_CFR_plus', two_player_rounds=4,
+                  profile=dict(nash_conv_bb=float('nan')))
+    with pytest.raises(ValueError, match='finite convergence'):
+        river_teacher(river(), iterations=8, audit_iterations=4,
+                      reference_audit=dict(diagnostics=report, source_sha256='invalid'))
+
+
 def test_value_only_full_state_resume_frozen_copy_and_provenance(tmp_path):
     pbs = river(concentrated())
     learner = ValueLearner(width=16, depth=2, capacity=4, seed=21)

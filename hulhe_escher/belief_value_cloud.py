@@ -13,7 +13,8 @@ import traceback
 from .advanced_fo2_cloud import (prepare_source, validate_locations, verify_inputs,
     storage, _log_tail)
 from .belief_value_protocol import (specification, PROTOCOL, source_spec,
-    resume_specification, resume_source_spec, RESUME_MIGRATION)
+    resume_specification, resume_source_spec, RESUME_MIGRATION,
+    refinement_specification, refinement_source_spec, REFINEMENT_MIGRATION)
 from .checkpointing import sha256_file
 from .experiment_runtime import run_child
 from .fo2_setup import verify_build
@@ -202,39 +203,48 @@ def publish(root, uri, uploaded, *, final=False, retain_local_recoveries=None):
                     shutil.rmtree(directory)
 
 
-def prepare_recovery(destination, input_uri):
+def prepare_recovery(destination, input_uri, *, diagnostic=False):
     """Verify the original recovery bytes before any consumer unpickles them."""
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
-    source = resume_source_spec()
+    source = refinement_source_spec() if diagnostic else resume_source_spec()
+    label = source['checkpoint']
     for name, record in source['files'].items():
         path = destination/name
-        storage('cp', input_uri+'/recovery/P8/'+name, path)
+        storage('cp', input_uri+'/recovery/'+label+'/'+name, path)
         if (path.is_symlink() or path.stat().st_size != record['bytes']
                 or sha256_file(path) != record['sha256']):
-            raise ValueError('Pinned P8 recovery checksum/size mismatch: '+name)
+            raise ValueError('Pinned '+label+' recovery checksum/size mismatch: '+name)
     manifest = json.loads((destination/'manifest.json').read_text())
-    if (manifest.get('verified') is not True or manifest.get('label') != 'P8'
+    if (manifest.get('verified') is not True or manifest.get('label') != label
             or manifest.get('source_fingerprint') != source['source_fingerprint']
             or manifest.get('sha256') != source['files']['state.pkl']['sha256']):
-        raise ValueError('Unexpected pinned P8 recovery identity')
+        raise ValueError('Unexpected pinned '+label+' recovery identity')
     return destination
 
 
-def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False):
+def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False, resume_diagnostic=False):
+    if resume_p8 and resume_diagnostic:
+        raise ValueError('Choose exactly one pinned recovery')
+    resuming = resume_p8 or resume_diagnostic
+    recovery_source = (refinement_source_spec() if resume_diagnostic
+                       else resume_source_spec() if resume_p8 else None)
     output_uri, input_uri = validate_locations(output_uri, input_uri)
+    if recovery_source and output_uri == recovery_source['source_uri']:
+        raise ValueError('Recovery destination cannot overwrite its source')
     root = Path(workspace).resolve()
     root.mkdir(parents=True, exist_ok=False)
     output = root/'results'
     output.mkdir()
-    design = resume_specification() if resume_p8 else specification()
+    design = (refinement_specification() if resume_diagnostic else
+              resume_specification() if resume_p8 else specification())
     started = time.monotonic()
     status = dict(protocol=design['protocol'], status='PREPARING', output_uri=output_uri,
         machine=design['machine'], memory_gib=64, memory_limit_gib=50,
         training_hours=48, evaluation_max_hours=10, evaluation_parallel=True,
         base_policy_read_only=True, source_sha256=design['policy_sha256'])
-    if resume_p8:
-        status.update(recovery_source=resume_source_spec(), training_target_is_soft=True,
+    if resuming:
+        status.update(recovery_source=recovery_source, training_target_is_soft=True,
             evaluation_groups_per_comparison=design['evaluation']['groups_per_comparison'])
     write_json(output/'specification.json', design)
     stop, lock = threading.Event(), threading.Lock()
@@ -249,7 +259,7 @@ def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False):
             try:
                 with lock:
                     publish(output, output_uri, uploaded,
-                        retain_local_recoveries=2 if resume_p8 else None)
+                        retain_local_recoveries=2 if resuming else None)
             except Exception as exc:
                 print(f'Periodic upload failed: {exc}; final publication is mandatory.', flush=True)
 
@@ -259,26 +269,32 @@ def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False):
     final_status = 'FAILED'
     try:
         policy = prepare_source(root/'inputs', input_uri)
-        recovery = prepare_recovery(root/'inputs/recovery/P8', input_uri) if resume_p8 else None
+        if resume_diagnostic:
+            recovery = prepare_recovery(root/'inputs/recovery/DIAGNOSTIC', input_uri,
+                diagnostic=True)
+        else:
+            recovery = prepare_recovery(root/'inputs/recovery/P8', input_uri) if resume_p8 else None
         stage('PREPARING_FO2')
         assets = root/'fo2-assets'
         setup = run_child([sys.executable, '-m', 'hulhe_escher.fo2_setup',
-            '--assets', str(assets)], output/'fo2_setup.log', timeout=None if resume_p8 else 1800)
+            '--assets', str(assets)], output/'fo2_setup.log', timeout=None if resuming else 1800)
         if setup['returncode'] or setup['timed_out']:
             raise RuntimeError('Fell Omen 2 setup failed before training')
         build = verify_build(assets)
         write_json(output/'provenance.json', dict(protocol=design['protocol'],
             sources=source_spec(), input_uri=input_uri, source_read_only=True,
             full_ucv_training_state_downloaded=False, fo2_build=build,
-            auxiliary_recovery_source=resume_source_spec() if resume_p8 else None))
+            auxiliary_recovery_source=recovery_source))
         stage('TRAINING_AND_SCREENING')
         command = [sys.executable, '-m', 'hulhe_escher.belief_value_experiment',
             '--policy', str(policy), '--output', str(output/'experiment'),
             '--assets', str(assets)]
-        if resume_p8:
+        if resuming:
             command.extend(['--resume', str(recovery), '--completion-driven',
-                '--resume-migration', RESUME_MIGRATION])
-        process = run_child(command, output/'experiment.log', timeout=None if resume_p8 else
+                '--resume-migration', REFINEMENT_MIGRATION if resume_diagnostic else RESUME_MIGRATION])
+        if resume_diagnostic:
+            command.append('--refine-quality')
+        process = run_child(command, output/'experiment.log', timeout=None if resuming else
             design['training_seconds']+design['evaluation']['max_seconds']+3600)
         status['experiment_process'] = process
         verify_inputs(root/'inputs')
@@ -300,7 +316,7 @@ def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False):
                                        'VALIDATION_REJECTED', 'DIAGNOSTIC_COMPLETE'):
             raise RuntimeError('Experiment did not produce a complete training/screen report')
         status['evaluation_interpretation'] = ('Exploratory screen: declared deal count or ten hours, then aggregate'
-            if resume_p8 else 'Exploratory ten-hour screen; extension remains exploratory')
+            if resuming else 'Exploratory ten-hour screen; extension remains exploratory')
         final_status = 'COMPLETE'
     except BaseException as exc:
         status.update(reason=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc())
@@ -314,7 +330,7 @@ def run_cloud(workspace, output_uri, input_uri, *, resume_p8=False):
             status['final_status'] = final_status
             stage(final_status)
             publish(output, output_uri, uploaded, final=True,
-                retain_local_recoveries=2 if resume_p8 else None)
+                retain_local_recoveries=2 if resuming else None)
     return status
 
 
@@ -323,7 +339,9 @@ def main(argv=None):
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--output-uri', required=True)
     parser.add_argument('--input-uri', required=True)
-    parser.add_argument('--resume-p8', action='store_true')
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument('--resume-p8', action='store_true')
+    recovery.add_argument('--resume-diagnostic', action='store_true')
     run_cloud(**vars(parser.parse_args(argv)))
 
 

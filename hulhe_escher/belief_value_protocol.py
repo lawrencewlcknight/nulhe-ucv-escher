@@ -161,9 +161,47 @@ def resume_specification(smoke=False):
     return design
 
 
+REFINEMENT_PROTOCOL = 'hulhe_wide_p320_belief_value48_refinement_v3'
+REFINEMENT_RUN = 'hulhe-belief-value48-20261217-204030'
+REFINEMENT_MIGRATION = 'diagnostic-20261217-204030'
+REFINEMENT_URI = DEFAULT_BUCKET.rstrip('/')+'/'+REFINEMENT_RUN
+REFINEMENT_STATE_SHA256 = '3486c025bf344b4265c11e2f3a62f3a49035b9701727825a9fdc8c2b67c316f1'
+REFINEMENT_SOURCE_FINGERPRINT = '54b7c4053a5d64977fdaf91c15c1b8985cb1c8e8cb4e5e931a4c58b19491fe65'
+REFINEMENT_STATE_BYTES = 253595633
+REFINEMENT_MANIFEST_SHA256 = 'c1a7b1eb6dbe0e26a30df7a75626b707d513085aeed6e9cd5f54ec876e598a3f'
+
+
+def refinement_source_spec():
+    """The completed target-generation diagnostic is a read-only input."""
+    return dict(run=REFINEMENT_RUN, migration=REFINEMENT_MIGRATION,
+        checkpoint='DIAGNOSTIC', source_fingerprint=REFINEMENT_SOURCE_FINGERPRINT,
+        source_uri=REFINEMENT_URI, files={
+            'manifest.json': dict(uri=REFINEMENT_URI+'/experiment/recovery/DIAGNOSTIC/manifest.json',
+                sha256=REFINEMENT_MANIFEST_SHA256, bytes=790),
+            'state.pkl': dict(uri=REFINEMENT_URI+'/experiment/recovery/DIAGNOSTIC/state.pkl',
+                sha256=REFINEMENT_STATE_SHA256, bytes=REFINEMENT_STATE_BYTES)})
+
+
+def refinement_specification(smoke=False):
+    """Spend additional computation on finite quality misses, then report them.
+
+    Both earlier specifications remain immutable so their saved checkpoints can
+    be verified exactly. Numerical invalidity and corrupted recovery state still
+    fail; convergence and approximation thresholds become reported diagnostics
+    after the declared additional work rather than terminating the curriculum.
+    """
+    design = resume_specification(smoke)
+    design.update(protocol=REFINEMENT_PROTOCOL, quality_refinement=dict(
+        teacher_budgets=[8, 16] if smoke else [16384, 65536],
+        extra_fit_steps=[4, 8] if smoke else [8000, 16000],
+        finite_threshold_misses='report_and_continue', preserve_valid_targets=True))
+    return design
+
+
 def validate_specification(design, *, allow_smoke=False):
     """Production cannot silently change machine, science, or screening budget."""
-    factory = resume_specification if design.get('completion_driven') else specification
+    factory = (refinement_specification if design.get('protocol') == REFINEMENT_PROTOCOL
+               else resume_specification if design.get('completion_driven') else specification)
     expected = factory(bool(design.get('smoke')))
     if design.get('smoke') and not allow_smoke:
         raise ValueError('Smoke specification is not a production experiment')

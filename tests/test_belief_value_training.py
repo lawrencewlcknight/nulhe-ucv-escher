@@ -194,3 +194,114 @@ def test_refresh_recomputes_all_48_values_against_immutable_reference(tmp_path, 
     np.testing.assert_array_equal(result['target'], target)
     np.testing.assert_array_equal(result['predicted'], 0)
     assert result['diagnostics']['reused_independent_reference_sha256'] == reference['sha256']
+
+
+def test_river_task_budget_override_preserves_seed_root_and_reference(tmp_path, monkeypatch):
+    import hulhe_escher.belief_value_training as training
+    import hulhe_escher.river_learning_data as river_learning
+    from hulhe_escher.checkpointing import sha256_file
+    import pickle
+    river, _, _ = fixtures()
+    design = specification(True)
+    design['completion_driven'] = True
+    monkeypatch.setitem(training._WORKER, 'design', design)
+    original = training.execute_task(dict(id=12, seed=39, kind='river', pbs=river,
+        teacher_iterations=4, reference_iterations=4, output=str(tmp_path/'original.pkl')))
+    before = sha256_file(original['path'])
+    monkeypatch.setattr(river_learning, 'solve_teacher',
+        lambda *args, **kwargs: pytest.fail('Refinement reran the saved independent reference'))
+    task = dict(id=99, seed=39, kind='river', pbs=river,
+        teacher_iterations=8, reference_iterations=4, refinement_source=original)
+    result = training.execute_task(task)
+    assert result['task_id'] == 99 and result['seed'] == 39
+    assert result['diagnostics']['iterations'] == 8
+    assert result['diagnostics']['refinement']['source_task_id'] == 12
+    assert result['diagnostics']['reference']['reused_source_sha256'] == before
+    assert sha256_file(original['path']) == before
+    changed_reach = river.reach.copy()
+    changed_reach[0] *= np.linspace(.1, 2., 1326)
+    for change in (dict(seed=40), dict(pbs=river.with_reach(changed_reach)),
+                   dict(teacher_iterations=4), dict(output=original['path'])):
+        with pytest.raises(ValueError):
+            training.execute_task(dict(task, **change))
+    with open(original['path'], 'rb') as handle:
+        saved = pickle.load(handle)
+    saved.pop('reference_values')
+    legacy = atomic_pickle(tmp_path/'legacy.pkl', saved)
+    result = training.execute_task(dict(task, refinement_source=legacy))
+    assert 'target_vs_reference_profile' not in result['diagnostics']['reference']
+    assert result['reference_values'] is None
+
+
+def test_river_task_can_recompute_an_inadequate_reference(tmp_path, monkeypatch):
+    import hulhe_escher.belief_value_training as training
+    river, _, _ = fixtures()
+    design = specification(True)
+    design['completion_driven'] = True
+    monkeypatch.setitem(training._WORKER, 'design', design)
+    original = training.execute_task(dict(id=12, seed=39, kind='river', pbs=river,
+        teacher_iterations=4, reference_iterations=4, output=str(tmp_path/'original.pkl')))
+    result = training.execute_task(dict(id=99, seed=39, kind='river', pbs=river,
+        teacher_iterations=8, reference_iterations=16, refinement_source=original,
+        reuse_reference=False))
+    assert result['diagnostics']['reference']['two_player_rounds'] == 16
+    assert not result['diagnostics']['reference'].get('reused')
+
+
+@pytest.mark.parametrize('errors,expected_updates,selected', [
+    ({1: 4., 2: 2., 4: .1, 8: .01}, 4, 4),
+    ({1: 4., 2: 2., 4: 3., 8: 5.}, 8, 2),
+    ({1: .1, 2: .2, 4: .01, 8: .001}, 2, 1),
+])
+def test_value_fit_extends_only_unmet_goal_and_keeps_best_validation_model(
+        monkeypatch, errors, expected_updates, selected):
+    import hulhe_escher.belief_value_training as training
+    added = []
+    class Learner:
+        def __init__(self):
+            self.replay = object()
+            self.steps = 0
+        def fit(self, batch_size, steps): self.steps += steps
+        def freeze(self): return self.steps
+        def state_dict(self): return dict(steps=self.steps)
+        def load_state_dict(self, state): self.steps = state['steps']
+    monkeypatch.setattr(training, 'add_training_examples', lambda learner, rows: added.extend(rows))
+    monkeypatch.setattr(training, 'load_example', lambda row: ('pbs', 'target'))
+    monkeypatch.setattr(training, 'value_metrics', lambda step, examples: dict(
+        value_mse_bb2=errors[step], normalized_rmse=errors[step],
+        root_normalized_rmse_p95=errors[step], zero_value_mse_bb2=100.))
+    learner = Learner()
+    records = [dict(split='train', id=1)]
+    result = training.fit_value(learner, records, [dict(split='validation')],
+        dict(fit_steps=[1, 2], batch_size=2), deadline=math.inf,
+        quality_gate=dict(max_normalized_rmse=.5, max_root_normalized_rmse_p95=.5,
+                          require_better_than_zero=True), fallback_steps=(4, 8))
+    assert result['total_updates'] == expected_updates
+    assert result['selected_steps'] == learner.steps == selected
+    assert result['extra_budget_used'] == (expected_updates > 2)
+    assert result['extra_updates'] == max(0, expected_updates-2)
+    assert added == records
+    assert not result['audit_opened']
+
+
+def test_value_fit_nonfinite_validation_is_not_a_soft_quality_miss(monkeypatch):
+    import hulhe_escher.belief_value_training as training
+    class Learner:
+        replay = object()
+        def fit(self, **kwargs): pass
+        def freeze(self): return self
+    monkeypatch.setattr(training, 'add_training_examples', lambda *args: None)
+    monkeypatch.setattr(training, 'load_example', lambda row: ('pbs', 'target'))
+    monkeypatch.setattr(training, 'value_metrics', lambda *args: dict(value_mse_bb2=float('nan')))
+    with pytest.raises(FloatingPointError, match='Nonfinite'):
+        training.fit_value(Learner(), [], [dict(split='validation')],
+            dict(fit_steps=[1], batch_size=2), deadline=math.inf)
+
+
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf'), -1.])
+def test_model_gate_rejects_invalid_metrics_instead_of_finite_quality_warning(invalid):
+    metrics = dict(normalized_rmse=invalid, root_normalized_rmse_p95=.1,
+                   value_mse_bb2=.1, zero_value_mse_bb2=1.)
+    with pytest.raises(FloatingPointError, match='validation metrics'):
+        model_gate(metrics, dict(max_normalized_rmse=.5,
+            max_root_normalized_rmse_p95=.5, require_better_than_zero=True))

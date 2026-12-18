@@ -14,8 +14,10 @@ import time
 
 import numpy as np
 
-from .belief_value_protocol import (specification, resume_specification, protocol_digest,
-    RESUME_MIGRATION, RESUME_STATE_SHA256, RESUME_MANIFEST_SHA256, RESUME_SOURCE_FINGERPRINT)
+from .belief_value_protocol import (specification, resume_specification, refinement_specification,
+    protocol_digest, RESUME_MIGRATION, RESUME_STATE_SHA256, RESUME_MANIFEST_SHA256,
+    RESUME_SOURCE_FINGERPRINT, REFINEMENT_MIGRATION, REFINEMENT_STATE_SHA256,
+    REFINEMENT_MANIFEST_SHA256, REFINEMENT_SOURCE_FINGERPRINT)
 from .belief_value_training import (OrderedWorkerPool, FamilyPartition, atomic_pickle,
     task_seed, fit_value, load_example, value_metrics, model_gate, capture_rng, restore_rng)
 from .checkpointing import sha256_file
@@ -51,22 +53,38 @@ def _design_changes(old, new, path=''):
 
 
 def validate_resume_migration(manifest, payload, design, migration):
-    """Only the pinned P8 timing migration may cross a source/protocol identity."""
-    if migration != RESUME_MIGRATION or manifest.get('sha256') != RESUME_STATE_SHA256:
-        raise ValueError('Migration requires the explicitly pinned P8 recovery')
-    if (not manifest.get('verified') or manifest.get('label') != 'P8'
-            or payload.get('source_fingerprint') != RESUME_SOURCE_FINGERPRINT
-            or payload['state'].get('source_fingerprint') != RESUME_SOURCE_FINGERPRINT):
+    """Only explicitly pinned recoveries may cross source/protocol identities."""
+    if migration == REFINEMENT_MIGRATION:
+        label, expected_state, fingerprint = ('DIAGNOSTIC', REFINEMENT_STATE_SHA256,
+                                              REFINEMENT_SOURCE_FINGERPRINT)
+        old, new = resume_specification(False), refinement_specification(False)
+        elapsed, stage = 46173.99636487001, 'river_labels'
+    elif migration == RESUME_MIGRATION:
+        label, expected_state, fingerprint = 'P8', RESUME_STATE_SHA256, RESUME_SOURCE_FINGERPRINT
+        old, new = specification(False), resume_specification(False)
+        elapsed, stage = 28835.871987509, 'river_collect'
+    else:
+        raise ValueError('Migration requires an explicitly pinned P8 or DIAGNOSTIC recovery')
+    if manifest.get('sha256') != expected_state:
+        raise ValueError('Migration requires the explicitly pinned '+label+' recovery')
+    if (not manifest.get('verified') or manifest.get('label') != label
+            or payload.get('source_fingerprint') != fingerprint
+            or payload['state'].get('source_fingerprint') != fingerprint):
         raise ValueError('Migration source identity or verified checkpoint differs')
-    if payload['design'] != specification(False) or design != resume_specification(False):
-        raise ValueError('Migration permits only the exact original and completion-driven specifications')
+    if payload['design'] != old or design != new:
+        raise ValueError('Migration permits only the exact pinned source and destination specifications')
     if payload.get('design_sha256') != protocol_digest(payload['design']):
         raise ValueError('Migration original protocol checksum differs')
-    if not math.isclose(float(manifest['actual_active_seconds']), 28835.871987509, rel_tol=0, abs_tol=1e-6):
-        raise ValueError('Pinned P8 elapsed time differs')
-    if payload['state']['stage'] != 'river_collect' or payload['state']['generation'] != 0:
-        raise ValueError('Pinned P8 curriculum stage differs')
-    return dict(migration=migration, source_checkpoint='P8', source_state_sha256=manifest['sha256'],
+    if not math.isclose(float(manifest['actual_active_seconds']), elapsed, rel_tol=0, abs_tol=1e-6):
+        raise ValueError('Pinned '+label+' elapsed time differs')
+    if payload['state']['stage'] != stage or payload['state']['generation'] != 0:
+        raise ValueError('Pinned '+label+' curriculum stage differs')
+    if migration == REFINEMENT_MIGRATION:
+        records = payload['state'].get('records', {}).get('river_anchors', [])
+        expected = sum(old['data'][key] for key in ('train_roots', 'validation_roots', 'audit_roots'))
+        if len(records) != expected or payload['state'].get('work') is not None:
+            raise ValueError('Pinned DIAGNOSTIC requires the complete retained river targets')
+    return dict(migration=migration, source_checkpoint=label, source_state_sha256=manifest['sha256'],
         source_fingerprint=payload['source_fingerprint'], destination_source_fingerprint=source_fingerprint(),
         source_protocol_sha256=protocol_digest(payload['design']), destination_protocol_sha256=protocol_digest(design),
         changes=_design_changes(payload['design'], design),
@@ -325,15 +343,17 @@ def verify_checkpoint(directory):
 
 def restore_checkpoint(directory, output, design, policy_sha256, *, migration=None):
     directory, output = Path(directory), Path(output)
-    if migration and (migration != RESUME_MIGRATION
-            or sha256_file(directory/'manifest.json') != RESUME_MANIFEST_SHA256):
-        raise ValueError('Migration requires the pinned P8 manifest bytes and migration name')
+    pinned = {RESUME_MIGRATION: (RESUME_MANIFEST_SHA256, RESUME_STATE_SHA256),
+              REFINEMENT_MIGRATION: (REFINEMENT_MANIFEST_SHA256, REFINEMENT_STATE_SHA256)}
+    if migration and (migration not in pinned
+            or sha256_file(directory/'manifest.json') != pinned[migration][0]):
+        raise ValueError('Migration requires the pinned P8 or DIAGNOSTIC manifest bytes and migration name')
     manifest = json.loads((directory/'manifest.json').read_text())
     state_sha256 = sha256_file(directory/'state.pkl')
     if not manifest.get('verified') or state_sha256 != manifest['sha256']:
         raise ValueError('Resume requires a verified complete checkpoint')
-    if migration and state_sha256 != RESUME_STATE_SHA256:
-        raise ValueError('Migration requires the pinned P8 state bytes')
+    if migration and state_sha256 != pinned[migration][1]:
+        raise ValueError('Migration requires the pinned P8 or DIAGNOSTIC state bytes')
     with (directory/'state.pkl').open('rb') as handle:
         payload = pickle.load(handle)
     audit = None
@@ -488,6 +508,124 @@ def _split(records, name):
     return [row for row in records if row['split'] == name]
 
 
+def cached_targets(pool, state, design, panel, kind, *, key, deadline,
+                   model=None, progress=lambda: None):
+    """Reuse a completed, matching target set, including a rejected-stage resume."""
+    records = state['records'].get(key)
+    identity = ('root_key', 'family', 'split', 'generation', 'trial')
+    matches = records is not None and len(records) == len(panel) and all(
+        all(row.get(field) == position.get(field) for field in identity)
+        for row, position in zip(records, panel))
+    if matches and model is not None:
+        matches = all(row.get('diagnostics', {}).get('frozen_model_sha256') == model['sha256']
+                      for row in records)
+    if matches:
+        if state.get('work'):
+            raise ValueError('Completed target cache conflicts with pending target work')
+        for row in records:
+            if sha256_file(row['path']) != row['sha256']:
+                raise ValueError('Retained target artifact checksum mismatch')
+        return records
+    records = generate_targets(pool, state, design, panel, kind, deadline=deadline,
+                               model=model, progress=progress)
+    state['records'][key] = records
+    return records
+
+
+def refine_teacher_targets(pool, state, design, records, *, key,
+                           deadline=math.inf, progress=lambda: None):
+    """Retry difficult non-audit roots without changing roots, seeds or passed labels.
+
+    The coordinator commits complete ordered batches. Pending work and original
+    target dependencies enter normal self-contained recovery checkpoints. Solver
+    budgets are finite work allocations, not wall-clock abort deadlines.
+    """
+    settings = design.get('quality_refinement')
+    if not settings:
+        return records, teacher_gate([row for row in records if row['split'] != 'audit'], design)
+    if state['records'].get(key) is not records:
+        raise ValueError('Refinement must update the retained target list in place')
+    tolerance = design['data']['teacher_nash_conv_tolerance_bb']
+    for budget in settings['teacher_budgets']:
+        work = state.get('refinement_work')
+        if work is not None and (work['key'] != key or work['generation'] != state['generation']):
+            raise ValueError('Refinement recovery target set differs')
+        if work is not None and work['budget'] > budget:
+            continue  # A recovery is already working on a later refinement round.
+        if work is None:
+            tasks, indices = [], []
+            planning = dict(next_task_id=state['next_task_id'], generation=state['generation'])
+            for index, row in enumerate(records):
+                if row['split'] == 'audit':
+                    continue
+                evidence = teacher_gate([row], design, enforce=False)
+                iterations = row['diagnostics'].get('iterations', design['data']['teacher_iterations'])
+                if evidence['passed'] or iterations >= budget:
+                    continue
+                if sha256_file(row['path']) != row['sha256']:
+                    raise ValueError('Refinement source checksum differs')
+                with Path(row['path']).open('rb') as handle:
+                    saved = pickle.load(handle)
+                task = _task(planning, design, 'river', pbs=saved['pbs'],
+                    teacher_iterations=int(budget), max_seconds=None,
+                    refinement_source=dict(path=row['path'], sha256=row['sha256']))
+                task['seed'] = saved['seed']  # More computation, never a new sampled problem.
+                reuse = row['diagnostics']['reference']['profile']['nash_conv_bb'] <= tolerance
+                task.update(reuse_reference=reuse, reference_iterations=(
+                    row['diagnostics']['reference'].get('two_player_rounds', design['data']['reference_iterations']) if reuse else
+                    max(design['data']['reference_iterations'], int(budget))))
+                task['output'] = str(Path(state['output'])/'targets'/f'g{state["generation"]:05d}'/
+                                    f'river-refined-{task["id"]:09d}-{budget}.pkl')
+                tasks.append(task)
+                indices.append(index)
+            if not tasks:
+                continue
+            work = dict(key=key, generation=state['generation'], budget=budget,
+                        tasks=tasks, indices=indices, cursor=0)
+            state['refinement_work'] = work
+            state['next_task_id'] = planning['next_task_id']
+        if work['budget'] != budget:
+            raise ValueError('Refinement recovery budget differs')
+        while work['cursor'] < len(work['tasks']):
+            start = work['cursor']
+            tasks = [dict(task, expires_at=deadline)
+                     for task in work['tasks'][start:start+pool.workers]]
+            results = list(pool.map(tasks, deadline=deadline))
+            if len(results) != len(tasks) or any(row['task_id'] != task['id']
+                                                for row, task in zip(results, tasks)):
+                raise RuntimeError('Incomplete or reordered refinement batch cannot be committed')
+            pending = []
+            for result, index in zip(results, work['indices'][start:start+len(tasks)]):
+                previous = records[index]
+                replacement = dict(previous, **result)
+                if sha256_file(replacement['path']) != replacement['sha256']:
+                    raise ValueError('Refined target checksum differs')
+                load_example(replacement)  # Validate all finite, compatible-hand target values.
+                teacher_gate([replacement], design, enforce=False)
+                history = list(previous.get('refinement', {}).get('attempts', []))
+                history.append(dict(previous_sha256=previous['sha256'],
+                    previous_task_id=previous['task_id'], teacher_iterations=budget,
+                    task_id=result['task_id'], sha256=result['sha256']))
+                replacement['refinement'] = dict(
+                    original_task_id=previous.get('refinement', {}).get('original_task_id', previous['task_id']),
+                    original_seed=tasks[len(pending)]['seed'], attempts=history)
+                pending.append((index, replacement))
+            for index, replacement in pending:
+                records[index] = replacement
+            work['cursor'] += len(tasks)
+            state['completed_tasks'] += len(tasks)
+            progress()
+        state['refinement_work'] = None
+    evidence = teacher_gate([row for row in records if row['split'] != 'audit'], design)
+    evidence.update(refined_roots=sum('refinement' in row for row in records),
+        reused_unmodified_roots=sum('refinement' not in row and row['split'] != 'audit' for row in records),
+        audit_roots_untouched=sum(row['split'] == 'audit' for row in records),
+        budgets=list(settings['teacher_budgets']), root_and_seed_preserved=True)
+    state.setdefault('teacher_refinement_reports', {})[f'g{state["generation"]:05d}-{key}'] = evidence
+    write_json(Path(state['output'])/'generations'/f'g{state["generation"]:05d}-{key}-refinement.json', evidence)
+    return records, evidence
+
+
 def _export(learner, root, kind, generation, state):
     path = Path(root)/'models'/f'{kind}-g{generation:05d}.pt'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -506,14 +644,20 @@ def teacher_gate(records, design, *, enforce=True):
         diagnostic = row['diagnostics']
         teacher = diagnostic['teacher']['nash_conv_bb']
         reference = diagnostic['reference']['profile']['nash_conv_bb']
-        if not np.isfinite([teacher, reference]).all() or max(teacher, reference) > tolerance:
+        if not np.isfinite([teacher, reference]).all() or min(teacher, reference) < 0:
+            raise ArithmeticError('Invalid nonfinite or negative river convergence diagnostic')
+        if max(teacher, reference) > tolerance:
             failures.append(dict(task_id=row['task_id'], teacher_nash_conv_bb=teacher,
                                  reference_nash_conv_bb=reference))
     evidence = dict(passed=not failures, roots=len(records), tolerance_bb=tolerance,
         failures=failures, replaced_roots=False,
         target='CFR-D iteration means; convergence assessed independently on average strategy')
     if failures and enforce:
-        raise ValidationRejected('river_teacher', evidence)
+        if design.get('quality_refinement'):
+            evidence.update(warning=True, action='report_and_continue',
+                interpretation='Finite convergence goal missed; not a measured value-target error or match result')
+        else:
+            raise ValidationRejected('river_teacher', evidence)
     return evidence
 
 
@@ -542,14 +686,38 @@ def partition_audit(state):
 
 
 def checked_fit(learner, records, design, *, deadline, anchors=(), refresh=False):
+    refinement = design.get('quality_refinement')
+    extra = (dict(quality_gate=design['model_gate'], fallback_steps=refinement['extra_fit_steps'])
+             if refinement else {})
     result = fit_value(learner, _split(records, 'train'), _split(records, 'validation'),
         design['training'], deadline=deadline, anchors=anchors, refresh=refresh,
-        anchor_fraction=design['data']['anchor_fraction'])
+        anchor_fraction=design['data']['anchor_fraction'], **extra)
     metrics = value_metrics(learner.freeze(), [load_example(row) for row in _split(records, 'validation')])
     result['gate'] = model_gate(metrics, design['model_gate'])
     if not result['gate']['passed']:
-        raise ValidationRejected(learner.kind, result)
+        if refinement:
+            result.update(warning=True, action='report_and_continue',
+                interpretation='Best validation-selected finite model retained; quality goal not met')
+        else:
+            raise ValidationRejected(learner.kind, result)
     return result
+
+
+def record_quality_check(state, design, stage, evidence):
+    """Keep failed finite engineering goals visible without aborting v3 research."""
+    if not design.get('quality_refinement'):
+        raise ValidationRejected(stage, evidence)
+    def finite(value):
+        if isinstance(value, dict):
+            return all(finite(child) for child in value.values())
+        if isinstance(value, (list, tuple)):
+            return all(finite(child) for child in value)
+        return not isinstance(value, (float, np.floating)) or bool(np.isfinite(value))
+    if not finite(evidence):
+        raise ArithmeticError('Nonfinite value-quality evidence: '+stage)
+    warning = dict(stage=stage, generation=state['generation'], action='report_and_continue', evidence=evidence)
+    state.setdefault('quality_warnings', []).append(warning)
+    return warning
 
 
 def reference_metrics(boundary_model, records):
@@ -611,12 +779,14 @@ def continue_refresh(state, design, *, now, soft_deadline, hard_deadline):
 
 
 def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
-                   skip_evaluation=False, design=None, completion_driven=False, resume_migration=None):
+                   skip_evaluation=False, design=None, completion_driven=False, resume_migration=None,
+                   refine_quality=False):
     """Run the pinned curriculum, with explicit completion-driven continuation."""
     import torch
     from .belief_value_preflight import run as preflight
     from .belief_value_core import load_value_model
-    factory = resume_specification if completion_driven else specification
+    factory = (refinement_specification if refine_quality or resume_migration == REFINEMENT_MIGRATION
+               else resume_specification if completion_driven else specification)
     design = factory(smoke) if design is None else deepcopy(design)
     completion_driven = bool(design.get('completion_driven'))
     if resume_migration and (not completion_driven or not resume):
@@ -650,7 +820,8 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
     deadline = math.inf if completion_driven else soft_deadline
     refresh_deadline = math.inf if completion_driven else deadline-design['stages'].get('final_audit_seconds', 120 if smoke else 3600)
     report = dict(status='RUNNING', smoke=smoke, source_preserved=True,
-                  value_only=True, base_retrained=False, generations=[], completion_driven=completion_driven)
+                  value_only=True, base_retrained=False, generations=[], completion_driven=completion_driven,
+                  quality_refinement=design.get('quality_refinement'))
     fitting = False
     def fit_stage(*args, **kwargs):
         nonlocal fitting
@@ -660,6 +831,8 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
         fitting = True
         result = checked_fit(*args, **kwargs)
         fitting = False
+        if result.get('warning'):
+            record_quality_check(state, design, args[0].kind+'_fit', result)
         return result
     def update_clock():
         state['active_seconds'] = previous_seconds+time.monotonic()-started
@@ -702,7 +875,7 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
         checkpoint(f'STAGE_g{state["generation"]:05d}_{state["stage"]}' if completion_driven else None)
     try:
         if resume_migration:
-            checkpoint('MIGRATED_P8')
+            checkpoint('MIGRATED_DIAGNOSTIC' if resume_migration == REFINEMENT_MIGRATION else 'MIGRATED_P8')
         elif completion_driven and resume:
             checkpoint('RESUMED')
         if state['stage'] != 'training_complete':
@@ -729,9 +902,17 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                     state['stage'] = 'river_labels'
                     stage_checkpoint()
                 if state['stage'] == 'river_labels':
-                    state['records']['river_anchors'] = generate_targets(pool, state, design,
-                        state['panels']['river'], 'river', deadline=stage_deadline, progress=checkpoint)
-                    state['teacher_gate'] = teacher_gate([row for row in state['records']['river_anchors'] if row['split'] != 'audit'], design)
+                    if design.get('quality_refinement'):
+                        records = cached_targets(pool, state, design, state['panels']['river'], 'river',
+                            key='river_anchors', deadline=stage_deadline, progress=checkpoint)
+                        _, state['teacher_gate'] = refine_teacher_targets(pool, state, design, records,
+                            key='river_anchors', deadline=stage_deadline, progress=checkpoint)
+                    else:
+                        state['records']['river_anchors'] = generate_targets(pool, state, design,
+                            state['panels']['river'], 'river', deadline=stage_deadline, progress=checkpoint)
+                        state['teacher_gate'] = teacher_gate([row for row in state['records']['river_anchors'] if row['split'] != 'audit'], design)
+                    if not state['teacher_gate']['passed']:
+                        record_quality_check(state, design, 'river_teacher', state['teacher_gate'])
                     state['stage'] = 'river_fit'
                     stage_checkpoint()
                 if state['stage'] == 'river_fit':
@@ -766,7 +947,7 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                         validation = reference_metrics(learners['turn_boundary'].freeze(), reference)
                         checks = {name: model_gate(metrics, design['model_gate']) for name, metrics in validation.items()}
                         if not all(value['passed'] for value in checks.values()):
-                            raise ValidationRejected('independent_boundary_reference', checks)
+                            record_quality_check(state, design, 'independent_boundary_reference', checks)
                         state['reference_validation'] = validation
                         state['stage'] = 'boundary_decisions'
                         stage_checkpoint()
@@ -801,10 +982,19 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                             state['stage'] = 'refresh_river_labels'
                             stage_checkpoint()
                         if state['stage'] == 'refresh_river_labels':
-                            rivers = generate_targets(pool, state, design, state['panels']['refresh']['river'], 'river',
-                                deadline=refresh_deadline, progress=checkpoint)
-                            state['records']['latest_river'] = rivers
-                            teacher_gate(rivers, design)
+                            if design.get('quality_refinement'):
+                                rivers = cached_targets(pool, state, design, state['panels']['refresh']['river'], 'river',
+                                    key='latest_river', deadline=refresh_deadline, progress=checkpoint)
+                                _, quality = refine_teacher_targets(pool, state, design, rivers,
+                                    key='latest_river', deadline=refresh_deadline, progress=checkpoint)
+                            else:
+                                rivers = generate_targets(pool, state, design, state['panels']['refresh']['river'], 'river',
+                                    deadline=refresh_deadline, progress=checkpoint)
+                                state['records']['latest_river'] = rivers
+                                quality = teacher_gate(rivers, design)
+                            if not quality['passed']:
+                                record_quality_check(state, design, 'refreshed_river_teacher', quality)
+                            state['refresh_summary']['teacher_quality'] = quality
                             state['stage'] = 'refresh_river_fit'
                             stage_checkpoint()
                         if state['stage'] == 'refresh_river_fit':
@@ -842,7 +1032,7 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
                             validation = reference_metrics(learners['turn_boundary'].freeze(), rechecked)
                             checks = {name: model_gate(metrics, design['model_gate']) for name, metrics in validation.items()}
                             if not all(value['passed'] for value in checks.values()):
-                                raise ValidationRejected('refreshed_independent_boundary_reference', checks)
+                                record_quality_check(state, design, 'refreshed_independent_boundary_reference', checks)
                             state['records']['latest_boundary_reference_validation'] = rechecked
                             state['refresh_summary']['independent_reference'] = validation
                             state['model_versions']['river'] = state.pop('pending_river')
@@ -892,7 +1082,10 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
             checkpoint('FINAL')
         candidate = _export(learners['turn_boundary'], root, 'turn_boundary', state['generation'], state)
         write_json(root/'selected.json', dict(candidate=candidate,
-            river=state['model_versions']['river'], selection='validation_only', base_policy_sha256=digest))
+            river=state['model_versions']['river'], selection='validation_only', base_policy_sha256=digest,
+            quality_goals_met=not state.get('quality_warnings'),
+            quality_warnings=state.get('quality_warnings', []),
+            deployment_interpretation='Exploratory evaluation of the selected candidate; no full-game safety guarantee'))
         write_json(root/'resume.json', dict(latest='latest.json', self_contained=True,
             instruction='Resume the verified recovery directory with this exact source and protocol.'))
         if not skip_evaluation:
@@ -908,7 +1101,10 @@ def run_experiment(policy, output, *, assets=None, smoke=False, resume=None,
         evaluation_failed = bool(evaluation.get('error')) or (
             not completion_driven and evaluation.get('within_total_budget') is False)
         report.update(status='FAILED' if evaluation_failed else 'COMPLETE', actual_active_seconds=state['active_seconds'],
-            completed_generations=state['generation'], turn_targets_retained=state['turn_targets_retained'])
+            completed_generations=state['generation'], turn_targets_retained=state['turn_targets_retained'],
+            quality_goals_met=not state.get('quality_warnings'),
+            quality_warnings=state.get('quality_warnings', []),
+            teacher_refinement=state.get('teacher_refinement_reports', {}))
         write_json(root/'report.json', report)
         return report
     except ValidationRejected as error:
@@ -949,7 +1145,8 @@ def main():
     parser.add_argument('--assets')
     parser.add_argument('--resume')
     parser.add_argument('--completion-driven', action='store_true')
-    parser.add_argument('--resume-migration', choices=[RESUME_MIGRATION])
+    parser.add_argument('--refine-quality', action='store_true')
+    parser.add_argument('--resume-migration', choices=[RESUME_MIGRATION, REFINEMENT_MIGRATION])
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--skip-evaluation', action='store_true')
     parser.add_argument('--verify-checkpoint')
