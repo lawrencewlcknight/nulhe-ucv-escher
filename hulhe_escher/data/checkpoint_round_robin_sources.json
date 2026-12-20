@@ -1,0 +1,621 @@
+{
+  "schema_version": 1,
+  "labels": [
+    "P200",
+    "P212",
+    "P224",
+    "P248",
+    "P272",
+    "P296",
+    "P308",
+    "P320"
+  ],
+  "training_seed": 20261115,
+  "training_source_fingerprint": "50599477cb1b754a3bb64deaab2dbd816684f066c1e5cf4f60fad19aabad7c92",
+  "policy_group_sampling": "objective_mass",
+  "architecture": {
+    "game": {
+      "contract_id": "hulhe_fell_omen2_limit_v1",
+      "benchmark_opponent": "Fell Omen 2",
+      "name": "HULHE",
+      "open_spiel_game": "universal_poker",
+      "parameters": {
+        "betting": "limit",
+        "bettingAbstraction": "fcpa",
+        "blind": "50 100",
+        "raiseSize": "100 100 200 200",
+        "maxRaises": "3 4 4 4",
+        "firstPlayer": "1 2 2 2",
+        "numPlayers": 2,
+        "numRounds": 4,
+        "numSuits": 4,
+        "numRanks": 13,
+        "numHoleCards": 2,
+        "numBoardCards": "0 3 1 1"
+      },
+      "actions": {
+        "0": "fold",
+        "1": "check/call",
+        "2": "bet/raise"
+      },
+      "action_abstraction": "none; complete fixed-limit action set",
+      "small_blind_player": 0,
+      "big_blind_player": 1,
+      "bets_per_round": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "preflop_big_blind_counts_as_bet": true,
+      "stack_model": "nonbinding bankroll; independent hands",
+      "payoff_unit": "chips",
+      "small_bet_chips": 100,
+      "big_bet_chips": 200,
+      "max_commitment_chips": 2400,
+      "rake": 0
+    },
+    "feature_encoder": {
+      "id": "hulhe_strategic_limit_v5",
+      "version": 5,
+      "game_contract_id": "hulhe_fell_omen2_limit_v1",
+      "raw_open_spiel_size": 208,
+      "history_slots": 34,
+      "policy_layout": {
+        "name": "strategic_player_v5",
+        "total_size": 417,
+        "card_size": 208,
+        "strategic_size": 95
+      },
+      "full_state_layout": {
+        "name": "strategic_critic_v5",
+        "total_size": 605,
+        "card_size": 260,
+        "strategic_size": 194
+      },
+      "board_channels": [
+        "flop",
+        "turn",
+        "river"
+      ],
+      "betting_history": "two native action bits per slot; zero sizing channels omitted",
+      "num_actions": 3,
+      "base_encoder_id": "hulhe_suit_canonical_limit_v2",
+      "strategic_cards": {
+        "names": [
+          "hole_high_rank",
+          "hole_low_rank",
+          "hole_gap",
+          "pocket_pair",
+          "suited",
+          "connected",
+          "hole_broadway_fraction",
+          "hole_ace",
+          "made_hand_available",
+          "made_high_card",
+          "made_pair",
+          "made_two_pair",
+          "made_trips",
+          "made_straight",
+          "made_flush",
+          "made_full_house",
+          "made_quads",
+          "made_straight_flush",
+          "tiebreak_0",
+          "tiebreak_1",
+          "tiebreak_2",
+          "tiebreak_3",
+          "tiebreak_4",
+          "board_rank_0",
+          "board_rank_1",
+          "board_rank_2",
+          "board_rank_3",
+          "board_rank_4",
+          "board_pair_count",
+          "board_trips",
+          "board_quads",
+          "board_suit_count_0",
+          "board_suit_count_1",
+          "board_suit_count_2",
+          "board_suit_count_3",
+          "board_straight_window",
+          "combined_straight_window",
+          "combined_max_suit",
+          "overpair",
+          "underpair",
+          "top_rank_match",
+          "overcard_fraction",
+          "board_matching_fraction",
+          "pocket_set_or_better",
+          "board_flush_suit_hole_high",
+          "board_flush_suit_hole_count",
+          "board_flush_suit_ace_blocker",
+          "plays_board",
+          "future_cards_fraction",
+          "current_win",
+          "current_tie",
+          "current_loss",
+          "current_strength",
+          "currently_unbeatable",
+          "currently_strict_nuts",
+          "next_card_available",
+          "next_card_high_card",
+          "next_card_pair",
+          "next_card_two_pair",
+          "next_card_trips",
+          "next_card_straight",
+          "next_card_flush",
+          "next_card_full_house",
+          "next_card_quads",
+          "next_card_straight_flush",
+          "showdown_win",
+          "showdown_tie",
+          "showdown_loss",
+          "showdown_equity",
+          "equity_sampling_se",
+          "showdown_exact",
+          "showdown_category_high_card",
+          "showdown_category_pair",
+          "showdown_category_two_pair",
+          "showdown_category_trips",
+          "showdown_category_straight",
+          "showdown_category_flush",
+          "showdown_category_full_house",
+          "showdown_category_quads",
+          "showdown_category_straight_flush",
+          "transition_available",
+          "transition_loss_to_loss",
+          "transition_loss_to_tie",
+          "transition_loss_to_win",
+          "transition_tie_to_loss",
+          "transition_tie_to_tie",
+          "transition_tie_to_win",
+          "transition_win_to_loss",
+          "transition_win_to_tie",
+          "transition_win_to_win",
+          "nut_flush_blocker",
+          "board_nuts_removed_fraction",
+          "board_nuts_legal_mass",
+          "runner_runner_straight",
+          "runner_runner_flush"
+        ],
+        "opponent_prior": "uniform compatible holdings; never action-conditioned",
+        "current_strength": "exact enumeration; not final equity before river",
+        "next_card_categories": "exact marginal enumeration over visible-card-compatible next cards",
+        "showdown": "exact river; deterministic sampled future elsewhere",
+        "preflop_samples": 4096,
+        "postflop_samples": 512,
+        "sampling_id": "canonical_visible_cards_blake2b_pcg64_partial_fisher_yates_v1",
+        "card_cache_entries": 8192,
+        "board_cache_entries": 64,
+        "preflop_vector_cache_entries": 169,
+        "board_nuts": "strongest board-compatible holdings before own-card removal; removed fraction and remaining legal mass",
+        "runner_runner": "exact flop pattern completions requiring both future cards; not clean winning outs; zero otherwise",
+        "nut_flush_blocker": "highest suited rank absent from board; ace blocker remains separate",
+        "transition": "joint current-to-showdown loss/tie/win mass; flop/turn only"
+      },
+      "betting_features": [
+        "pot_fraction",
+        "log_pot",
+        "call_small_bets_fraction",
+        "call_current_bets",
+        "pot_odds",
+        "current_bet_size",
+        "own_total_fraction",
+        "opponent_total_fraction",
+        "own_round_fraction",
+        "opponent_round_fraction",
+        "raises_remaining_fraction",
+        "button_small_blind",
+        "acts_last",
+        "next_to_act",
+        "facing_bet",
+        "last_action_raise",
+        "last_action_opponent_check",
+        "call_closes_round",
+        "call_closes_hand",
+        "street_0_raises",
+        "street_1_raises",
+        "street_2_raises",
+        "street_3_raises",
+        "street_0_aggressor_self",
+        "street_0_aggressor_opponent",
+        "street_1_aggressor_self",
+        "street_1_aggressor_opponent",
+        "street_2_aggressor_self",
+        "street_2_aggressor_opponent",
+        "street_3_aggressor_self",
+        "street_3_aggressor_opponent",
+        "equity_minus_pot_odds_shifted",
+        "current_strength_minus_pot_odds_shifted",
+        "equity_times_call_closes_hand",
+        "equity_times_raise_available",
+        "equity_times_position",
+        "uniform_showdown_call_value_shifted"
+      ],
+      "feature_order": "canonical cards; strategic cards; player/history/street; economics; legal mask",
+      "critic_extra_order": "player0, player1, exact current comparison; economics player0 then player1",
+      "critic_comparison": [
+        "available",
+        "player0_current_win",
+        "current_tie",
+        "player1_current_win"
+      ],
+      "public_cache_entries": 4096,
+      "critic_comparison_cache_entries": 8192,
+      "normalisation": "bounded [0,1]; pot/4800, commitments/2400, round/800, cost/200; signed interactions shifted",
+      "information_preservation": "all v2 exact channels retained; no buckets or action overrides"
+    },
+    "input_size": 417,
+    "num_actions": 3,
+    "policy_network_layers": [
+      512,
+      512,
+      512
+    ],
+    "policy_model": {
+      "type": "structured_hulhe_mlp_v2",
+      "layout": {
+        "name": "strategic_player_v5",
+        "total_size": 417,
+        "card_size": 208,
+        "strategic_size": 95
+      },
+      "hidden_layers": [
+        512,
+        512,
+        512
+      ],
+      "branch_width": 128,
+      "output_size": 3
+    }
+  },
+  "training_config": {
+    "game_name": "HULHE",
+    "advantage_buffer_size": 250000,
+    "ave_policy_buffer_size": 12000000,
+    "baseline_buffer_size": 1000000,
+    "learning_rate": 0.001,
+    "num_traversals": 10000,
+    "advantage_network_train_steps": 750,
+    "ave_policy_network_train_steps": 5000,
+    "baseline_network_train_steps": 2500,
+    "advantage_batch_size": 2048,
+    "ave_policy_batch_size": 2048,
+    "baseline_batch_size": 2048,
+    "num_layers": 3,
+    "num_hiddens": 512,
+    "critic_network_layers": [
+      192,
+      192
+    ],
+    "calibration_network_layers": [
+      128,
+      128
+    ],
+    "calibration_branch_width": 64,
+    "reinitialize_advantage_networks": false,
+    "reinitialize_imm_regret_networks": true,
+    "use_regret_matching_argmax": true,
+    "epsilon": 0.6,
+    "fit_advantage": true,
+    "use_baseline": true,
+    "alpha": 2.3,
+    "gamma": 2.0,
+    "device": "cpu",
+    "evaluation_frequency": 0,
+    "max_num_iterations": 1000000,
+    "preserve_evaluation_rng": true,
+    "evaluate_initial_policy": false,
+    "early_evaluation_node_thresholds": [],
+    "q_gradient_clip_norm": 10.0,
+    "q_ensemble_size": 2,
+    "beta_min": 0.0,
+    "beta_max": 2.0,
+    "beta_ridge": 0.0001,
+    "fixed_control_variate_beta": 1.0,
+    "force_prediction_gate_zero": true,
+    "use_instantaneous_predictor": false,
+    "sampling_uniform_floor_mass": 0.2,
+    "calibration_buffer_size": 1000000,
+    "calibration_batch_size": 2048,
+    "calibration_train_steps": 2000,
+    "calibration_learning_rate": 0.001,
+    "calibration_minimum_variance": 1e-05,
+    "prediction_gate_ema_decay": 0.9,
+    "prediction_gate_initial": 0.0,
+    "use_residual_calibration": true,
+    "regret_network_type": "mlp",
+    "regret_residual_width": 64,
+    "regret_residual_blocks": 4,
+    "regret_policy_gradient_clip_norm": 10.0,
+    "anneal_start_nodes": null,
+    "anneal_end_nodes": null,
+    "anneal_final_learning_rate": null,
+    "critic_target_average_window": 4,
+    "average_policy_loss": "grouped_soft_target_cross_entropy",
+    "average_policy_reset_each_fit": true,
+    "average_policy_network_layers": [
+      512,
+      512,
+      512
+    ],
+    "average_policy_learning_rate": 0.003,
+    "average_policy_train_steps": 20000,
+    "paired_legacy_network_layers": [
+      64,
+      64,
+      64
+    ],
+    "paired_legacy_learning_rate": 0.001,
+    "paired_legacy_train_steps": 5000,
+    "structured_branch_width": 128,
+    "cache_frozen_critic_targets": true,
+    "feature_encoder_id": "hulhe_strategic_limit_v5",
+    "cache_frozen_regret_targets": true,
+    "uniform_regret_ties": true,
+    "policy_validation_fraction": 0.05,
+    "policy_validation_steps": [
+      500,
+      1000,
+      2500,
+      5000,
+      10000,
+      20000
+    ],
+    "critic_min_train_steps": 250,
+    "calibration_min_train_steps": 100,
+    "critic_branch_width": 96,
+    "policy_group_sampling": "objective_mass"
+  },
+  "policies": {
+    "P200": {
+      "label": "P200",
+      "hours": 200,
+      "source_run": "hulhe-wide-p176-plus72-20261201-235114",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114",
+      "source_baseline_hours": 176,
+      "source_final_label": "P248",
+      "iteration": 5782,
+      "active_seconds": 720308.748989313,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P200.pkl",
+          "generation": "1796259871328180",
+          "size": 3123807,
+          "sha256": "d9dd50d7d4a36dc22f654415ad00d88451e2965924a573fa95246a0666f4b898"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P200.json",
+          "generation": "1796259872122652",
+          "size": 7273,
+          "sha256": "8c79cdd28ba3c1f5f1606bde31bb7e0d799147a0e9b2aa03eef9e106e5612270"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/continuation.json",
+          "generation": "1796440196309804",
+          "size": 114943,
+          "sha256": "824b516a5378f370b2f9de1a1135d8c4694a3b8036391d298393be97828bbf21"
+        }
+      }
+    },
+    "P212": {
+      "label": "P212",
+      "hours": 212,
+      "source_run": "hulhe-wide-p176-plus72-20261201-235114",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114",
+      "source_baseline_hours": 176,
+      "source_final_label": "P248",
+      "iteration": 6123,
+      "active_seconds": 763502.3883107994,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P212.pkl",
+          "generation": "1796304988427795",
+          "size": 3123807,
+          "sha256": "e5488c6b64e3372316f53c7191e39f85d07cac0a6b8afdbb78a17ef405e48313"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P212.json",
+          "generation": "1796304994214484",
+          "size": 7266,
+          "sha256": "e1d5fd031f115c3536c879f20b205357de5126d63c48c1f3b1bcceae5e039f3f"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/continuation.json",
+          "generation": "1796440196309804",
+          "size": 114943,
+          "sha256": "824b516a5378f370b2f9de1a1135d8c4694a3b8036391d298393be97828bbf21"
+        }
+      }
+    },
+    "P224": {
+      "label": "P224",
+      "hours": 224,
+      "source_run": "hulhe-wide-p176-plus72-20261201-235114",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114",
+      "source_baseline_hours": 176,
+      "source_final_label": "P248",
+      "iteration": 6464,
+      "active_seconds": 806707.029595041,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P224.pkl",
+          "generation": "1796349992431001",
+          "size": 3123837,
+          "sha256": "6dcd299c469d1e604f2f0d079c83ce7d3b461ccaba5ac21584fce259a97b137e"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P224.json",
+          "generation": "1796349993230009",
+          "size": 7276,
+          "sha256": "51fdfb7052457506feccfee1e7c3c36d7550d4cb4c59f331c9b657ee36d028b5"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/continuation.json",
+          "generation": "1796440196309804",
+          "size": 114943,
+          "sha256": "824b516a5378f370b2f9de1a1135d8c4694a3b8036391d298393be97828bbf21"
+        }
+      }
+    },
+    "P248": {
+      "label": "P248",
+      "hours": 248,
+      "source_run": "hulhe-wide-p176-plus72-20261201-235114",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114",
+      "source_baseline_hours": 176,
+      "source_final_label": "P248",
+      "iteration": 7146,
+      "active_seconds": 893195.0374584787,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P248.pkl",
+          "generation": "1796440194088362",
+          "size": 3123809,
+          "sha256": "3c802f62db81a2281992a33fb9ab09c3537117d493caffcc269ad600325cdaaf"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/P248.json",
+          "generation": "1796440194879488",
+          "size": 7266,
+          "sha256": "f378456554cb224989ee13e9a10abbeb38824856843bebc9665e7e3d1761df33"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p176-plus72-20261201-235114/continuation.json",
+          "generation": "1796440196309804",
+          "size": 114943,
+          "sha256": "824b516a5378f370b2f9de1a1135d8c4694a3b8036391d298393be97828bbf21"
+        }
+      }
+    },
+    "P272": {
+      "label": "P272",
+      "hours": 272,
+      "source_run": "hulhe-wide-p248-plus72-20261205-194115",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115",
+      "source_baseline_hours": 248,
+      "source_final_label": "P320",
+      "iteration": 7806,
+      "active_seconds": 979650.3077678396,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P272.pkl",
+          "generation": "1796590444524228",
+          "size": 3123809,
+          "sha256": "11629ec0b3f61ffe7f3eec2670ec603564538b4f1972700a620418db2e642a2f"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P272.json",
+          "generation": "1796590445130713",
+          "size": 7266,
+          "sha256": "87f15a6b07035dc2ca19e4d10cb60f07f7c1488924f36750ced5328348ace46f"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/continuation.json",
+          "generation": "1796769812453254",
+          "size": 114937,
+          "sha256": "beb6ce5185fe00df1232a4684305c54375e5af5535b266e62f4a75f1a3668df1"
+        }
+      }
+    },
+    "P296": {
+      "label": "P296",
+      "hours": 296,
+      "source_run": "hulhe-wide-p248-plus72-20261205-194115",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115",
+      "source_baseline_hours": 248,
+      "source_final_label": "P320",
+      "iteration": 8468,
+      "active_seconds": 1066048.3419115124,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P296.pkl",
+          "generation": "1796680346074420",
+          "size": 3123809,
+          "sha256": "1ffce050559e53446acc528f7af3558ab0cb4057975258fda129537ea937a53f"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P296.json",
+          "generation": "1796680346857845",
+          "size": 7273,
+          "sha256": "12f0705f668ed0fe51c85b29597c588da1a22c09baf178c731a9d3df7f28da29"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/continuation.json",
+          "generation": "1796769812453254",
+          "size": 114937,
+          "sha256": "beb6ce5185fe00df1232a4684305c54375e5af5535b266e62f4a75f1a3668df1"
+        }
+      }
+    },
+    "P308": {
+      "label": "P308",
+      "hours": 308,
+      "source_run": "hulhe-wide-p248-plus72-20261205-194115",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115",
+      "source_baseline_hours": 248,
+      "source_final_label": "P320",
+      "iteration": 8799,
+      "active_seconds": 1109266.023198314,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P308.pkl",
+          "generation": "1796724984398179",
+          "size": 3123837,
+          "sha256": "bcd1dbb97b43b4f3d0b119cfad01062b0e539a3386c028fdc7ae49fba1b3af05"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P308.json",
+          "generation": "1796724985149289",
+          "size": 7277,
+          "sha256": "4168d5e980633e788a71dcd6d0630561c23d6f25eff863623ace3c3e0a8b2fbb"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/continuation.json",
+          "generation": "1796769812453254",
+          "size": 114937,
+          "sha256": "beb6ce5185fe00df1232a4684305c54375e5af5535b266e62f4a75f1a3668df1"
+        }
+      }
+    },
+    "P320": {
+      "label": "P320",
+      "hours": 320,
+      "source_run": "hulhe-wide-p248-plus72-20261205-194115",
+      "source_uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115",
+      "source_baseline_hours": 248,
+      "source_final_label": "P320",
+      "iteration": 9128,
+      "active_seconds": 1152498.2087670793,
+      "seed": 20261115,
+      "objects": {
+        "policy.pkl": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P320.pkl",
+          "generation": "1796769810231549",
+          "size": 3123809,
+          "sha256": "6b655efa4fb5ca0c86a22c034074c93bef89cd407a240fe0e6a38f0176cad207"
+        },
+        "marker.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/P320.json",
+          "generation": "1796769810990253",
+          "size": 7279,
+          "sha256": "c66fa854832978e633cfdf20d76d3108d9f8d16e71643f7fe8074b375ab10875"
+        },
+        "continuation.json": {
+          "uri": "gs://clever-overview-399515-fhp-escher-results/hulhe/hulhe-wide-p248-plus72-20261205-194115/continuation.json",
+          "generation": "1796769812453254",
+          "size": 114937,
+          "sha256": "beb6ce5185fe00df1232a4684305c54375e5af5535b266e62f4a75f1a3668df1"
+        }
+      }
+    }
+  }
+}

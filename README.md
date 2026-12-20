@@ -465,6 +465,14 @@ selects 1–4 million hands per matchup, targeting 90% power for 1 bb/100 with
 99.5% pairwise intervals. One Batch job produces a complete results matrix;
 it does not train or refit policies.
 
+The [Wide P200–P320 checkpoint round robin](docs/CHECKPOINT_ROUND_ROBIN.md)
+compares P200, P212, P224, P248, P272, P296, P308 and P320 in all 28 pairings.
+One million shared seat-swapped deal groups give two million hands per pairing.
+It reports adjusted pairwise intervals, covariance-aware league rankings and
+explicit comparisons against P320. The evaluation-only Batch job runs in
+`us-central1`, stores results in regional `europe-west1` Storage, and provides
+a downloader restricted to the small analytical reports.
+
 The [Wide P104 plus 72-hour continuation](docs/WIDE_P104_CONTINUATION.md) restores
 the completed Wide-P104 full state with its unchanged archived trainer and corrected
 policy sampling. It exports P110 through P176 every six hours, then evaluates P176
