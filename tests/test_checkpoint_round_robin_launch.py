@@ -28,6 +28,7 @@ def test_offline_bundle_resource_design_sources_and_bounds(tmp_path, monkeypatch
     assert launcher.validate_prepared(root) == plan
     assert re.fullmatch(r"hulhe-p200-p320-round-robin-\d{8}-\d{6}", plan["job_name"])
     assert plan["project"] == "praxis-citron-391817" and plan["region"] == "us-central1"
+    assert plan["runtime_revision"] == 2
     assert plan["bucket_location"] == "EUROPE-WEST1" and plan["bucket_location_type"] == "region"
     assert plan["labels"] == ["P200", "P212", "P224", "P248", "P272", "P296", "P308", "P320"]
     assert len(plan["matchups"]) == 28
@@ -64,6 +65,13 @@ def test_offline_bundle_resource_design_sources_and_bounds(tmp_path, monkeypatch
     assert "hulhe_escher.checkpoint_round_robin_cloud" in script
     assert "default-jdk" not in script and "build-essential" not in script and ".[parallel]" not in script
     assert "for attempt in 1 2 3 4;" in script
+    public_permissions = "chmod 0644 /usr/share/keyrings/cloud.google.gpg /etc/apt/sources.list.d/google-cloud-sdk.list"
+    assert "umask 077" in script
+    assert script.index("gpg --dearmor") < script.index(public_permissions)
+    updates = [match.start() for match in re.finditer(r"apt-get[^\n]*update -qq", script)]
+    assert len(updates) == 2 and updates[0] < script.index(public_permissions) < updates[1]
+    assert "signed-by=/usr/share/keyrings/cloud.google.gpg" in script
+    assert "--allow-unauthenticated" not in script and "trusted=yes" not in script
     assert script.index('exec 1>&3 2>&4 3>&- 4>&-') < script.index('wait "$log_tee_pid"') < script.index('gcloud storage cp /workspace/batch-run.log')
     with tarfile.open(root / "source.tar.gz") as archive:
         names = archive.getnames()
@@ -98,6 +106,17 @@ def test_source_pin_mutation_rejected_even_with_recomputed_plan_hash(tmp_path, l
     (root / "launch.json").write_text(json.dumps(plan))
     with pytest.raises(ValueError, match="fixed"):
         launcher.validate_prepared(root)
+
+
+def test_old_bootstrap_bundle_is_rejected_before_cloud_access(tmp_path, monkeypatch, launcher):
+    root = tmp_path / "bundle"
+    plan = launcher.build_bundle(root)
+    plan["runtime_revision"] = 1
+    plan["plan_sha256"] = launcher.plan_digest(plan)
+    (root / "launch.json").write_text(json.dumps(plan))
+    monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: pytest.fail("Old bootstrap must stop before cloud access"))
+    with pytest.raises(ValueError, match="fresh timestamped bundle"):
+        launcher.submit_prepared(root)
 
 
 def test_script_mutation_rejected(tmp_path, launcher):

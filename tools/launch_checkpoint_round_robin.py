@@ -41,7 +41,7 @@ def plan_digest(plan):
 
 
 def fixed_contract():
-    return dict(experiment=contract.EXPERIMENT_ID, runtime_revision=1,
+    return dict(experiment=contract.EXPERIMENT_ID, runtime_revision=2,
         project=DEFAULT_PROJECT, region=DEFAULT_REGION,
         output_bucket=cloud.BUCKET.split("/hulhe")[0], bucket_location=BUCKET_LOCATION,
         bucket_location_type="region", bucket_location_verified_at_submission=True,
@@ -75,6 +75,8 @@ def fixed_contract():
 
 
 def validate_plan(plan):
+    if plan.get("runtime_revision") != 2:
+        raise ValueError("Round-robin bootstrap changed: prepare a fresh timestamped bundle (runtime revision 2 required)")
     if any(plan.get(key) != value for key, value in fixed_contract().items()):
         raise ValueError("Plan differs from the fixed Wide P200--P320 policy round robin")
     name = plan.get("job_name", "")

@@ -73,12 +73,28 @@ forward search.
 
 ## Prepare, submit and retrieve
 
+The original `hulhe-p200-p320-round-robin-20261220-183015` failed during
+package installation after about eight seconds, before loading the policies or
+playing any hands. Its private `umask 077` left Google's public APT keyring
+unreadable to APT's `_apt` user. Cloud Logging reported
+`NO_PUBKEY C0BA5CE6DC6315A3` and exit code 100. Runtime revision 2 explicitly
+sets the public keyring and repository list to mode `0644`, retaining private
+experiment-file permissions and repository-signature verification. This is the
+same bootstrap correction already used by HUNL.
+
+Prepare a new timestamped bundle for the retry. Revision-1 bundles are rejected
+before cloud access, and the failed run's job name and storage prefix remain
+historical records. No hands were completed, so the retry starts at deal group
+zero with the same policies, seeds, sample size and VM configuration.
+
 Preparation uses only the standard library, freezes a reviewable source archive,
 job specification, design and source pins, and makes no cloud changes:
 
 ```bash
 cd /Users/lawrenceknight/Documents/deep_cfr_v3/hulhe-ucv-escher
-python3 -S tools/launch_checkpoint_round_robin.py --output outputs/round-robin-launch
+RUN="hulhe-p200-p320-round-robin-$(date -u +%Y%m%d-%H%M%S)"
+PREP="outputs/cloud-$RUN"
+python3 -S tools/launch_checkpoint_round_robin.py --run-name "$RUN" --output "$PREP"
 ```
 
 Read `launch.json` for the generated timestamped job name. Explicit submission
@@ -87,7 +103,7 @@ verifies regional Storage location and original source identities, and uses
 create-only staging writes:
 
 ```bash
-python3 -S tools/launch_checkpoint_round_robin.py --submit-prepared outputs/round-robin-launch
+python3 -S tools/launch_checkpoint_round_robin.py --submit-prepared "$PREP"
 ```
 
 After final publication, substitute that job name below and use a new local
