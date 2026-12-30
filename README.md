@@ -465,6 +465,11 @@ selects 1–4 million hands per matchup, targeting 90% power for 1 bb/100 with
 99.5% pairwise intervals. One Batch job produces a complete results matrix;
 it does not train or refit policies.
 
+The [Wide P320 Range/DCFR v2 study](docs/WIDE_P320_RANGE_V2_FO2.md)
+prepares the general agent and FO2 specialist once, keeping Wide P320 frozen.
+After reviewing the calibration results, submit both evaluations together.
+Each agent plays the same 2,000 deals in both seats against Fell Omen 2.
+
 The [Wide P320 Combined Search assessment](docs/WIDE_P320_COMBINED_FO2.md)
 compares 4, 6, 8 and 12 native threads per decision on a 48-vCPU machine.
 The separate FO2 match requires its verified selection and the matched

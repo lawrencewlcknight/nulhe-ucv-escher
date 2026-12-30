@@ -1,0 +1,24 @@
+{
+  "archives": [
+    "hunl-p368-range-dcfr-v2-general-slumbot-20261229",
+    "hunl-p368-range-dcfr-v2-specialist-slumbot-20261229"
+  ],
+  "inputs": {
+    "offline_preflop.py": "c3209bca54a2b32d2cb16a9fdd96b86e787d8531471ef3e31033f9784a893391",
+    "combined_kernel.cpp": "ffaa8d00d6194ad75e4c6c5272cca8cb53f1f3d258c817677302031075cab17e",
+    "combined_range_search.py": "7685a8131f4354d85cf066ef58d82c1b12a47c5710b2422b13be28e3c8fa2a40",
+    "range_dcfr_search.py": "5bef9e1902cb8d4616d888f3bec67f6dbe456b1d39a77f0f39d41d617b1324bd",
+    "range_dcfr_model.py": "24c35d201731ca937cabbdaf566f3ef7ae3f044505b1fbf475c0155dd5a5a835",
+    "range_v2_model.py": "e9697c4e3825c498ac92ba0131620bbba6354e88d2822f27e1a4a7bdc96ed1af",
+    "range_v2_private.py": "7515c239bde15bc44dcdb6963a635f45e78bcdabc2e1fc9bd29b7e73da5b6416",
+    "range_v2_study.py": "a36129b5a6920f3fe6b7e378b32ec3f84886e0428927881ea32f61d6ec91713f",
+    "range_v2_slumbot_policy.py": "02234dedc5be9d0f231339853f3dc253d7c09facd289b074458386b504ade41f",
+    "rebel_belief.py": "3dae6c412d8468beb067ead94e5e138c1bc42dbf3da9898e8ec02f0b4c2f64c0",
+    "advanced_search.py": "87a9f6da148a20cd350160944d7b18ce9e8a74468b168d35750172d79586579e",
+    "range_dcfr_evaluate.py": "dc2ceb96c1cc7d204cca9fbffadd76b5098877e7172e24107d6588a45f21b54a",
+    "offline_preflop_evaluate.py": "a9d3692d6742dfeb6ace87d9635a8bb9181b5b196fdc2c48cb3accf6b1e026f5",
+    "offline_continuation.py": "da65bd4072562c2f2d79d45931da91c9ee7aa88d84da09ce01c08f35cca72dcb",
+    "offline_rollouts.py": "0f392a8096537e03e92abee34f952915e58b7eb88e87c328d5ea61ab8a13e1bc",
+    "offline_preflop_cloud.py": "2ed91ea7ed63972b7d7fb5e1d0dbd592407844549c22f08ed91a388d4d56f11d"
+  }
+}

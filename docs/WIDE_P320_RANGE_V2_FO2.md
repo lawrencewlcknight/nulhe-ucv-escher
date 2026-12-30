@@ -1,0 +1,129 @@
+# Wide P320 Range/DCFR v2 against Fell Omen 2
+
+## Study design
+
+Both agents use eight threads per decision on a `c4-standard-48`, with six concurrent matches. Each plays 4,000 hands against Fell Omen 2. One shared training stage produces the preflop table, first-stage predictor and six-style general model. The Wide P320 checkpoint stays frozen.
+
+The default job prepares both agents and stops for review. A separate command then submits both evaluation jobs concurrently. They share the frozen preparation, with one VM per agent. Only the specialist uses the FO2 calibration offsets.
+
+The [source manifest](../hulhe_escher/data/range_v2_origin.json) records the common inputs verified in the two submitted no-limit archives. The new C++ file is byte-identical to their Range/DCFR kernel. The earlier Combined experiment retains its original kernel and implementation hashes.
+
+## Engineering decision
+
+The completed assessment `hulhe-p320-combined-threads-20261230-104520` ran 240 unscored decisions on one `c4-standard-48`. The following figures give each layout's lowest median update rate relative to 12 threads over four public positions.
+
+| Threads per decision | Simultaneous matches | Lowest relative rate | Fallbacks |
+|---:|---:|---:|---:|
+| 4 | 12 | 56.8% | 0 |
+| 6 | 8 | 76.6% | 0 |
+| 8 | 6 | 88.2% | 0 |
+| 12 | 4 | 100% | 0 |
+
+Only the 12-thread configuration retained at least 95% of the reference rate on every position. For this exploratory comparison we explicitly chose eight threads. At eight threads, turn opening retained 88.2% of the reference update rate, turn facing a bet retained 98.0%, and both river cases exceeded 100%. The decision favours higher match throughput. The engineering assessment measured no poker outcomes.
+
+The estimated search time per 4,000-hand arm is 15.0 hours, extrapolated from eight-thread timing records and historical FO2 decision frequencies. Allow roughly 20–30 hours for the shared preparation and 15 hours for the concurrent evaluations. The 35–45 hour total excludes the review pause, resource queues, provisioning and transfers. The preparation estimate is provisional. The new preflop policy may change decision frequencies. Use Batch in `us-central1` and the regional `europe-west1` bucket `gs://praxis-citron-391817-fhp-escher-results/hulhe`. The launcher verifies the project, service account and regional bucket location at submission.
+
+## Shared preparation
+
+1. Verify the frozen Wide P320 checkpoint, iteration 9,128, and its continuation manifest. Reuse the same weights throughout.
+2. Generate 1,536 turn and 512 river examples using the original Combined agent. Fit the first range predictor to the committed all-hand distributions. Stratify by street and pot size before splitting positions for training, tuning and audit.
+3. Prepare the offline preflop strategy with three rounds of continuation fitting and DCFR. Each round adds 128 all-hand teacher decisions from the first Range/DCFR agent. Use four paired boards per ordered starting-class pair on every flop path. Restore the check-down control variate with a separately sampled showdown matrix. Retain the previous accepted continuation correction if a refresh fails validation. Use fresh runouts to audit the final table. The reported best-response gap applies to the resulting restricted preflop game.
+4. Train the second range predictor on 4,800 simulated hands against six styles. Keep all prefixes of one hand in the same 80/10/10 partition. The general model uses no Fell Omen 2 data.
+5. Freeze the shared files before generating observations for the specialist. Generate 8,000 separate hands of Wide P320 against FO2 with seed 20270129. Fit the offsets on 3,200 hands, choose the adjustment strength on 800, then freeze it before auditing the remaining 4,000. The likelihood sums over one consistent hidden opponent holding per hand. Exclude opponent cards, unplayed action probabilities and rewards. A zero adjustment means the policies coincide and provides no separate specialist treatment. Both arms still complete their prespecified hands. If validation retains the unadjusted first-stage predictor or the original continuation policy, the report records that outcome.
+
+### Fixed-limit adaptations
+
+- Keep all eight preflop decisions, seven distinct flop paths, seven folds and the native four-bet cap. Exact action codes replace no-limit amount interpolation. The 169 starting classes expand to 1,326 committed rows before observing the chosen action.
+- Use 12 big blinds as the large-pot threshold. At the first turn decision the highest possible pot is 16 bb. The prior 20 bb requirement would make some samples impossible. In 2,200 independent Wide P320 self-play hands, 67 of 1,374 turn openings reached 12 bb. This check used NumPy seeds `[41203099, i]` for zero-based hand indices and recorded no match scores.
+- Use Wide P320 on the flop. Discounted turn updates use exponents (1.5, 0, 2) and all 48 public river cards. Every compatible private pair leaves 44 possible river cards. River decisions retain the original CFR+ solver and certificate. Both arms use the existing 60-second inclusive decision budget.
+
+## Matched evaluation
+
+Use 2,000 duplicate deals per arm, each played in both seats against FO2 with its existing free-fold-to-check rule. Match the Combined evaluation's confirmatory stream, seed 12133202 and group IDs 0 through 1,999. Preserve the same deck and per-seat uniform streams across arms. Carry no opponent learning across hands.
+
+Report each arm's win rate and the paired specialist-minus-general difference in bb/100. When the corresponding Combined rows are available, also report general-minus-Combined. Average the two seats before calculating paired differences and 95% Student intervals across deals. The 4,000-hand comparison is exploratory. It can miss small effects.
+
+## Google Batch
+
+Run each step separately from the Limit repository in zsh or bash. The commands with `--execute` submit paid jobs. To inspect bundles offline, omit that flag. To submit a prepared bundle later, use `python3 tools/launch_wide_p320_range_v2_fo2.py --output PATH --submit-prepared` with its original output directory.
+
+### 1. Prepare both agents once
+
+The default stage is `prepare`. This single 48-vCPU job stops after saving the frozen models, calibration audit and training diagnostics. Save the printed preparation job name for use in a new terminal.
+
+```sh
+PREP="hulhe-p320-range-prepare-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_range_v2_fo2.py --run-name "$PREP" --output "outputs/cloud-$PREP" --execute
+```
+
+### 2. Review the training and calibration
+
+After the preparation job succeeds, use the same terminal or set `PREP` to its exact name. These commands read only the status and summary.
+
+```sh
+BASE="gs://praxis-citron-391817-fhp-escher-results/hulhe"
+gcloud storage cat "$BASE/$PREP/cloud_status.json"
+gcloud storage cat "$BASE/$PREP/summary.md"
+```
+
+Look for `COMPLETE`, `source_preserved: true` and zero scored hands. Review the held-out range errors, the restricted preflop game and the specialist's log likelihood gain on 4,000 separate audit hands. An inactive FO2 adjustment gives identical policies. A positive gain measures predictive accuracy and does not establish a win-rate improvement. No evaluation starts automatically. Keep the preparation directory in Cloud Storage for future matches.
+
+### 3. Submit both evaluations concurrently
+
+```sh
+python3 tools/launch_wide_p320_range_v2_fo2.py --stage evaluate --prepare-run "$PREP" --output "outputs/cloud-$PREP/evaluation" --execute
+```
+
+The launcher checks the final completion record and manifest checksum, validates both jobs against a single copy of the references and stages both jobs before requesting compute. Each worker verifies its frozen models against the same manifest. The two jobs inherit the timestamp of the preparation job. Running them together uses 96 vCPUs in `us-central1`. Batch may schedule them at different times. Submitting the same pair again cannot overwrite their previous launches.
+
+### 4. Compare the paired results
+
+After both succeed, the following retrieves only the two small paired results files and creates a local comparison.
+
+```sh
+BASE="gs://praxis-citron-391817-fhp-escher-results/hulhe"
+STAMP="${PREP#hulhe-p320-range-prepare-}"
+DEST="outputs/hulhe-p320-range-paired-$STAMP"
+mkdir -p "$DEST"
+for ARM in general specialist
+do
+  gcloud storage cp "$BASE/hulhe-p320-range-$ARM-$STAMP/$ARM-deals.json" "$DEST/$ARM-deals.json"
+done
+python3 tools/compare_range_v2_fo2.py --general "$DEST/general-deals.json" --specialist "$DEST/specialist-deals.json" --output "$DEST/comparison.json"
+```
+
+The comparison requires identical preparation and model digests, deal IDs, opponent, seed and thread budget. When an existing Combined evaluation covers all 2,000 matching IDs, the optional `--combined` argument accepts its local `progress.json.gz`. A comparison against the original 12-thread Combined control also changes the computational budget.
+
+### Monitoring and recovery
+
+The launch manifest lists analytical files under `analysis_files`. Monitor these jobs with the following command.
+
+```sh
+gcloud batch jobs list --project=praxis-citron-391817 --location=us-central1 --filter='name~hulhe-p320-range' --format='table(name,status.state)'
+```
+
+The application imposes no overall elapsed-time cutoff. Individual searches retain the 60-second decision budget and the original fault watchdog in scored play. The job uploads completed work in incremental recovery archives, typically every ten minutes while results are arriving and at stage boundaries. Keep those archives until the study is complete.
+
+If submission is interrupted, check Batch first. Submit only a missing arm with `--stage general` or `--stage specialist`, a fresh run name and the original `--prepare-run`. To resume a failed job with a recovery journal, also pass `--resume-from` using that job's name. For example, to recover the specialist job after it has started scoring, use the following commands.
+
+```sh
+STAMP="${PREP#hulhe-p320-range-prepare-}"
+OLD="hulhe-p320-range-specialist-$STAMP"
+RUN="hulhe-p320-range-specialist-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_range_v2_fo2.py --stage specialist --run-name "$RUN" --prepare-run "$PREP" --resume-from "$OLD" --output "outputs/cloud-$RUN" --execute
+```
+
+Use the replacement job's name for that arm in the comparison download. To recover preparation itself, use `--stage prepare` with a fresh preparation name and `--resume-from` pointing to the failed preparation. Omit `--prepare-run` and use the recovered preparation name for both evaluations. The launcher checks the original solver, input hashes, stage, worker settings and preparation manifest. Work after the last recovery upload may repeat.
+
+The legacy `--stage both` option trains and scores sequentially on a single VM. It starts its own preparation and skips the review pause. Avoid combining it with this workflow.
+
+## Local verification
+
+Run these commands from the Limit repository after downloading the assessment's `cloud_status.json` and `report.json` into the usual results directory.
+
+```sh
+python3 tools/prepare_range_v2_fo2.py
+python3 -m pytest -q tests/test_range_v2_limit.py tests/test_range_v2_batch.py
+```
+
+The first command checks the assessment digest, replays the layout selection against the pinned implementation and prints the proposed design. An optional `--smoke-inputs` argument takes a directory containing the original `P320.pkl` and `continuation.json`. The check uses two local threads, synthetic preflop prices and untrained auxiliary predictors. No files from that check should be used to score either arm.

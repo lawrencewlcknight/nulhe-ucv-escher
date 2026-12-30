@@ -14,7 +14,7 @@ def source_archive(repository, destination, *, native_sources=()):
     packages = ("hulhe_escher", "unbiased_escher", "adaptive_escher", "vr_deep_cfr")
     with tarfile.open(destination, "w:gz") as archive:
         for name in native_sources:
-            if name not in ('combined_kernel.cpp', 'parallel_kernel.cpp'):
+            if name not in ('combined_kernel.cpp', 'parallel_kernel.cpp', 'range_dcfr_kernel.cpp'):
                 raise ValueError('Unsupported native kernel')
             path = repository / 'hulhe_escher' / name
             if path.is_symlink() or not path.is_file():
