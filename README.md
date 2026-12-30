@@ -470,10 +470,11 @@ prepares the general agent and FO2 specialist once, keeping Wide P320 frozen.
 After reviewing the calibration results, submit both evaluations together.
 Each agent plays the same 2,000 deals in both seats against Fell Omen 2.
 
-The [Wide P320 Combined Search assessment](docs/WIDE_P320_COMBINED_FO2.md)
-compares 4, 6, 8 and 12 native threads per decision on a 48-vCPU machine.
-The separate FO2 match requires its verified selection and the matched
-Advanced Search replication. The assessment never starts a match.
+The [Wide P320 Combined Search match](docs/WIDE_P320_COMBINED_FO2.md)
+plays 4,000 hands against FO2 with six concurrent hands and eight threads
+per hand. The optional `c4-highcpu-48` VM retains 48 vCPUs with 96 GiB RAM. The completed assessment selected 12 threads under its 95% rule.
+The match records the override and supports pairing the results with the
+Advanced Search replication before or after scoring.
 
 The [Wide P320 advanced search replication](docs/WIDE_P320_ADVANCED_FO2.md)
 plays 20,000 fresh hands against Fell Omen 2 with search and 20,000 with the

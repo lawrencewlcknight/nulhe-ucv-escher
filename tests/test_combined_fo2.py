@@ -185,7 +185,8 @@ def test_resume_binds_controls_and_solver(tmp_path,monkeypatch):
 
 
 def test_assessment_and_match_are_distinct_offline_bundles(tmp_path, monkeypatch):
-    for name,opts in [('assessment',dict(stage='assessment',run_name=ASSESS)),('match',OPTIONS)]:
+    for name,opts in [('assessment',dict(stage='assessment',run_name=ASSESS)),
+                      ('match',dict(OPTIONS,assessment_run=None))]:
         folder=tmp_path/name
         plan=launcher.build_bundle(folder,**opts)
         assert launcher.validate_prepared(folder)==plan
@@ -201,7 +202,7 @@ def test_assessment_and_match_are_distinct_offline_bundles(tmp_path, monkeypatch
         if name=='assessment':
             assert not plan['references'] and not plan['launches_match'] and plan['scored_hands']==0
         else:
-            assert plan['scored_hands']==20000 and plan['seed']==12133202
+            assert plan['scored_hands']==4000 and plan['seed']==12133202
     calls=[]
     def check(plan,**kwargs):
         assert kwargs['required_bucket_region']=='europe-west1' and plan['region']=='us-central1'
@@ -267,3 +268,172 @@ def test_dispatch_skips_already_saved_deals(tmp_path,monkeypatch):
     match.collect(tmp_path,tmp_path,12,rows,lambda r:snapshots.append(list(r)))
     assert scheduled==[0,2]
     assert match.validate_rows(snapshots[-1],complete=True)=={0,1,2}
+
+
+def test_default_combined_job_is_the_eight_thread_match(tmp_path):
+    from hulhe_escher import combined_fo2_match as study
+    path = tmp_path/'job'
+    plan = launcher.build_bundle(path, stage='match', run_name=PLAY)
+    assert launcher.validate_prepared(path) == plan
+    assert plan['assessment_run'] == study.ASSESSMENT
+    assert plan['threads'] == plan['search']['solver_threads'] == 8
+    assert plan['workers'] == 6 and plan['thread_override'] and plan['engineering_selection'] == 12
+    assert plan['scored_hands'] == 4000 and plan['seed'] == 12133202
+    assert plan['controls_pending'] and plan['control_run'] is None and not plan['training']
+    assert set(plan['references']) == {'assessment.json', 'assessment_status.json', 'opponent.json'}
+    assert 'hulhe_escher.combined_fo2_match' in (path/'batch.sh').read_text()
+    job = json.loads((path/'job.json').read_text())
+    task = job['taskGroups'][0]['taskSpec']
+    assert task['computeResource']['cpuMilli'] == 48000 and 'maxRunDuration' not in task
+    assert plan['region']=='us-central1' and plan['bucket_region']=='europe-west1'
+    assert 'progress.json.gz' not in plan['analysis_files']
+
+
+@pytest.fixture
+def eight_refs(tmp_path, monkeypatch):
+    from hulhe_escher import combined_fo2_match as study
+    assessment = qualified()
+    for row in assessment['records']:
+        if row['threads'] != 12:
+            row['rounds'] = 88
+            row['cards'] = 88*48 if row['street']==2 else 0
+    assessment.update(eng.select_layout(assessment['records']))
+    assert assessment['selected_threads'] == 12 and not assessment['layouts']['8']['eligible']
+    (tmp_path/'assessment.json').write_text(json.dumps(assessment))
+    digest = cloud.sha256_file(tmp_path/'assessment.json')
+    monkeypatch.setattr(study, 'ASSESSMENT_SHA256', digest)
+    status = dict(status='COMPLETE', protocol=eng.ASSESSMENT, source_preserved=True,
+                  output_uri=base.DEFAULT_BUCKET+'/'+study.ASSESSMENT, selected_threads=12,
+                  report_sha256=digest)
+    (tmp_path/'assessment_status.json').write_text(json.dumps(status))
+    build = dict(fingerprint=study.bridge_fingerprint(), upstream_commit='fixture')
+    (tmp_path/'opponent.json').write_text(json.dumps(dict(opponent_build=build)))
+    monkeypatch.setitem(study.ORIGINAL_EVALUATION,'report.json',cloud.sha256_file(tmp_path/'opponent.json'))
+    return study, build
+
+
+def test_explicit_eight_thread_override_and_resume_provenance(tmp_path, eight_refs):
+    study, _ = eight_refs
+    plan = study.design('match', PLAY)
+    binding, controls, rows = study.validate_references(plan, tmp_path)
+    assert binding['threads'] == 8 and binding['workers'] == 6 and controls is None and not rows
+    assert binding['allocation']['selected_threads'] == 12
+    assert binding['allocation']['projected_search_hours'] == pytest.approx(58*(15315+12472)/(5*6*3600))
+    resume = study.design('match', PLAY+'-next', resume_from=PLAY)
+    cloud.save_snapshot(tmp_path/'resume.json.gz', PLAY, binding, sample_rows())
+    assert study.validate_references(resume, tmp_path)[2] == sample_rows()
+    cloud.save_snapshot(tmp_path/'resume.json.gz', PLAY, dict(binding, threads=12), sample_rows())
+    with pytest.raises(ValueError, match='different experiment'):
+        study.validate_references(resume, tmp_path)
+    (tmp_path/'assessment.json').write_text('{}')
+    with pytest.raises(ValueError, match='eight-thread'):
+        study.validate_references(plan, tmp_path)
+
+
+def test_combined_independent_then_paired_without_replaying(tmp_path, monkeypatch, eight_refs):
+    from compare_combined_fo2 import compare
+    study, build = eight_refs
+    monkeypatch.setattr(study,'GROUPS',3)
+    monkeypatch.setattr(study, 'prepare_source', lambda folder, uri:folder.mkdir())
+    monkeypatch.setattr(study, 'verify_inputs', lambda folder:None)
+    monkeypatch.setattr(study, 'prepare_fo2', lambda folder:build)
+    monkeypatch.setattr(study, 'verify_build', lambda folder:build)
+    monkeypatch.setattr(eng, 'LoadedHULHEPolicy', lambda *a:Prior())
+    checks = []
+    monkeypatch.setattr(study, 'preflight', lambda *a, thread_counts:checks.append(thread_counts) or {})
+    def storage(op, source, dest):
+        if str(source).startswith('gs://'):
+            dest.write_bytes((tmp_path/dest.name).read_bytes())
+        else:
+            name = {'cloud_status.json':'combined_status.json', 'report.json':'combined_report.json',
+                    'progress.json.gz':'progress.json.gz'}.get(source.name)
+            if name:
+                (tmp_path/name).write_bytes(source.read_bytes())
+    monkeypatch.setattr(study, 'storage', storage)
+    def play(checkpoint, assets, rows, save):
+        assert rows==[]
+        rows.extend(sample_rows()[::-1])
+        save(rows)
+    monkeypatch.setattr(study, 'collect', play)
+    status = study.run_cloud(tmp_path/'worker', 'match', PLAY, machine='c4-highcpu-48')
+    assert status['status']=='COMPLETE' and checks == [(8,)] and status['controls_pending']
+    report = json.loads((tmp_path/'combined_report.json').read_text())
+    assert report['results'] == {'combined_bb':estimate([1.,2.,3.],alpha=.025)}
+    assert report['joint_success'] is None and report['matched_hands'] is None
+    assert 'awaits' in study.render(report)
+
+    monkeypatch.setattr(study,'collect',lambda *a:pytest.fail('Repeated Combined hands'))
+    control_uri = base.DEFAULT_BUCKET+'/'+CONTROL
+    (tmp_path/'controls_status.json').write_text(json.dumps(dict(
+        protocol=base.REPLICATION_PROTOCOL, output_uri=control_uri, status='COMPLETE', source_preserved=True)))
+    (tmp_path/'design.json').write_text(json.dumps(dict(
+        source_metadata=dict(staged_input_uri=control_uri+'/inputs'))))
+    (tmp_path/'report.json').write_text('{}')
+    (tmp_path/'confirmatory.jsonl').write_text('fixture')
+    controls = Sample({},dict(search_bb=[1.,1.,1.5,20.],baseline_bb=[0.,1.,-1.,-20.]),build)
+    monkeypatch.setattr(cloud,'load_sample',lambda *a,**kw:controls)
+    paired = compare(PLAY, CONTROL, tmp_path)
+    assert not paired['controls_pending'] and paired['matched_hands']==18
+    assert paired['results']['combined_minus_advanced_bb'] == estimate([0.,1.,1.5],alpha=.025)
+    assert paired['results']['combined_bb'] == report['results']['combined_bb']
+    (tmp_path/'progress.json.gz').write_bytes(b'corrupted')
+    with pytest.raises(ValueError,match='completion record'):
+        compare(PLAY, CONTROL, tmp_path)
+
+
+def test_combined_lower_memory_option_is_match_only(tmp_path):
+    from hulhe_escher import combined_fo2_match as study
+    folder = tmp_path/'highcpu'
+    launcher.main(['--output', str(folder), '--stage', 'match', '--run-name', PLAY,
+                   '--machine', 'c4-highcpu-48'])
+    plan = launcher.validate_prepared(folder)
+    assert plan['groups'] == 2000 and plan['machine'] == 'c4-highcpu-48'
+    assert plan['identity']['machine'] == 'c4-standard-48'
+    assert plan['threads'] == 8 and plan['workers'] == 6
+    config = json.loads((folder/'job.json').read_text())
+    assert config['allocationPolicy']['instances'][0]['policy']['machineType'] == 'c4-highcpu-48'
+    assert config['taskGroups'][0]['taskSpec']['computeResource'] == dict(cpuMilli=48000, memoryMib=90000)
+    assert '--machine c4-highcpu-48' in (folder/'batch.sh').read_text()
+    with pytest.raises(ValueError, match='original machine'):
+        study.design('assessment',ASSESS,machine='c4-highcpu-48')
+
+
+def test_combined_4000_scheduler_recovery_and_matched_controls(tmp_path,monkeypatch):
+    from concurrent.futures import Future
+    from hulhe_escher import combined_fo2_match as study
+    from hulhe_escher import range_v2_fo2
+    assert study.GROUPS == range_v2_fo2.GROUPS == 2000 and match.GROUPS == 10000
+    assert study.REPLICATION_SEED == range_v2_fo2.REPLICATION_SEED
+    rows = [dict(sample_rows()[0], group_id=1999)]
+    scheduled, saved = [], []
+    class Pool:
+        def __init__(self, workers, **kwargs):
+            assert workers == 6 and kwargs['initializer'] == match._init
+        def __enter__(self): return self
+        def __exit__(self,*exc): pass
+        def submit(self,fn,group):
+            assert fn == match._task
+            scheduled.append(group)
+            future = Future()
+            future.set_result(dict(sample_rows()[group%3],group_id=group))
+            return future
+    def teams(workers,threads):
+        assert workers==6 and threads==8
+        return [list(range(i*8,i*8+8)) for i in range(6)]
+    monkeypatch.setattr(study,'ProcessPoolExecutor',Pool)
+    monkeypatch.setattr(eng,'allocate_cpu_sets',teams)
+    study.collect(tmp_path,tmp_path,rows,lambda records:saved.append(len(records)))
+    assert scheduled == list(range(1999)) and saved[-1] == 2000
+    study.collect(tmp_path,tmp_path,rows,lambda records:pytest.fail('replayed'))
+    assert len(scheduled)==1999
+    with pytest.raises(ValueError):
+        study.validate_sample([dict(rows[0],group_id=2000)])
+    with pytest.raises(ValueError):
+        study.result_for(rows[:-1],None)
+    controls = Sample({}, dict(search_bb=[.5]*2000+[20.]*8000,baseline_bb=[0.]*10000), {})
+    result = study.result_for(rows,controls)
+    assert result['new_hands']==4000 and result['matched_hands']==12000
+    assert result['results']['advanced_bb']['bb_per_100']==50
+    assert result['results']['combined_bb']['observations']==[2000]
+    assert result['results']['combined_bb']==study.result_for(rows,None)['results']['combined_bb']
+    assert match.validate_rows(rows)==set(range(2000))

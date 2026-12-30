@@ -1,12 +1,13 @@
 # Wide P320 Combined Search against Fell Omen 2
 
-Run **the engineering assessment first**. It generates no poker scores and
-cannot submit a follow-up job. It needs only the two pinned P320 inputs archived
-by the original FO2 evaluation. The match is a separate, explicit submission.
+The [engineering assessment](#1-engineering-assessment) is complete. Go to the
+[eight-thread match](#2-eight-thread-fo2-match) to run Wide P320 Combined Search
+against FO2. This is the original Combined agent, with the frozen Wide P320
+strategy on preflop and flop. It runs independently of Range/DCFR training.
 
 ## 1. Engineering assessment
 
-From the Limit repository, run the following in zsh or bash. Omit `--execute`
+The following reproduces the assessment for reference only. Omit `--execute`
 to build and inspect a local bundle without contacting Google Cloud.
 
 ```bash
@@ -17,7 +18,7 @@ python3 tools/launch_wide_p320_combined_fo2.py \
 ```
 
 Both stages use Google Batch in `praxis-citron-391817`, region `us-central1`,
-on one standard `c4-standard-48` with a 100 GB boot disk. Submission verifies
+on one 48-vCPU C4 instance with a 100 GB boot disk. Submission verifies
 that the destination bucket belongs to the project and is regional in
 `europe-west1`. A new run prefix is required. The job uses a single task
 with no automatic retry. The assessment has a three-hour emergency limit.
@@ -54,7 +55,7 @@ positions on this machine type. It does not establish an optimum for all
 game states or predict playing strength.
 
 Retrieve the small analytical files after completion. Set `RUN` to the actual
-job name if opening a new terminal. The same block works for the match.
+job name if opening a new terminal. For the match, retain its own `RUN` instead of assigning `ASSESS`.
 
 ```bash
 RUN="$ASSESS"
@@ -75,58 +76,103 @@ and the first Limit Advanced FO2 sample's 15,315 turn and 12,472 river decisions
 It excludes early-street work, FO2 calls, queueing and setup. Changes in betting
 paths or iteration ceilings can alter the actual duration.
 
-## 2. Matched FO2 comparison
+## 2. Eight-thread FO2 match
 
-Review the assessment before submitting. Use the name of the **completed**
-[Advanced Search replication](WIDE_P320_ADVANCED_FO2.md) with seed
-`12133202` for `CONTROL`. If that job has yet to run, it can be submitted
-separately after the assessment. The December 13 match used another seed
-and cannot provide matched controls.
+Assessment `hulhe-p320-combined-threads-20261230-104520` selected 12 threads
+under its 95% rule. The match uses **eight threads per hand** by explicit
+override, with six concurrent matches. Each deal is played from both seats.
+Each worker has eight dedicated logical CPUs. Each turn and river search uses
+its worker's allocation. Early decisions use the frozen policy.
+
+All 48 measured eight-thread decisions used search. Relative to the 12-thread
+layout, median updates per second were 88.2% for turn opening, 98.0% when
+facing a turn bet, 108.1% for river opening and 110.7% when facing a river
+raise. With six concurrent matches the measured latencies project **15.0 hours
+of search time** for 4,000 hands on the assessed machine. Setup, FO2 calls, early play and uploads add
+time. The launcher and worker validate the original measurements and record
+the 12-thread selection separately from the eight-thread allocation.
+
+The assessment used the default `c4-standard-48` (180 GiB). For the lower-cost
+match, `--machine c4-highcpu-48` keeps 48 vCPUs with 96 GiB. The largest
+individual search worker used 1,205 MiB. Summing the six per-worker peaks
+in the heavier pass gives 7.06 GiB. This excludes the coordinator, FO2 Java
+processes and operating system. Throughput and memory over the full match
+remain unmeasured on the smaller VM. When available, `cgroup_peak_bytes` in
+the status and report records the Linux memory high-water mark.
+
+From the Limit repository, run the following in zsh or bash. The example
+selects the 96 GiB VM. Omit `--machine c4-highcpu-48` to keep the assessed
+machine. Omit `--execute` to build an offline bundle.
 
 ```bash
-ASSESS="REPLACE_WITH_QUALIFIED_ASSESSMENT_JOB"
-CONTROL="REPLACE_WITH_COMPLETED_ADVANCED_FO2_REPLICATION_JOB"
 RUN="hulhe-p320-combined-fo2-$(date -u +%Y%m%d-%H%M%S)"
 python3 tools/launch_wide_p320_combined_fo2.py \
-  --stage match --run-name "$RUN" --assessment-run "$ASSESS" \
-  --control-run "$CONTROL" --output "outputs/cloud-$RUN" --execute
+  --stage match --machine c4-highcpu-48 --run-name "$RUN" --output "outputs/cloud-$RUN" --execute
 ```
 
-The launcher checks the assessment and controls before staging or submitting
-paid compute. It recomputes the selection from raw measurements and verifies
-the control design, policy digest, complete paired journal and score statistics.
-The VM repeats these checks and verifies FO2's original source fingerprint
-and upstream commit. It plays **20,000 new hands** across 10,000 ordered deals
-with seats swapped. The same per-seat action streams, deck and solver seeds
-are used as in the control replication. The match adds one new policy to the
-two existing arms, giving 60,000 matched hands in total.
+The job uses Google Batch in `us-central1` and verifies regional storage in
+`europe-west1`. No new training or engineering run is required. The original
+FO2 report is checked against its recorded digest to identify the opponent.
+Its scores come from a different seed and are excluded from the paired test.
 
-Primary endpoints are Combined Search against FO2 and its paired difference
-from Advanced Search against FO2. Both use two-sided 97.5% Student intervals
-across independent deal means with a 5% Bonferroni family allowance. Joint
-success requires both lower bounds above zero. The difference from unmodified
-P320 and the two control scores have descriptive 95% intervals. One big blind
-equals 100 chips. Keep all fallback hands. The experiment requires every
-predeclared group, with no significance stopping or application-level match
+This first match plays **4,000 hands** across 2,000 ordered deals with both seats
+and seed `12133202`. Each seat uses the same action streams, deck and solver
+seeds as the planned Advanced Search replication. All 2,000 deal IDs (0–1,999)
+match the two [Range/DCFR v2 evaluations](WIDE_P320_RANGE_V2_FO2.md). Their
+comparison tool accepts this job's `progress.json.gz` via `--combined`.
+
+### Matched controls and inference
+
+The two predeclared primary outcomes are Combined Search against FO2 and its
+paired difference from Advanced Search against FO2. Both use two-sided 97.5%
+Student intervals across independent deal means with a 5% Bonferroni family
+allowance. Joint success requires both lower bounds above zero. The difference
+from unmodified P320 and the two control scores have descriptive 95% intervals.
+One big blind equals 100 chips. Keep all fallback hands. The experiment requires
+every predeclared deal, with no significance stopping or application-level match
 cutoff. A policy that never applies search on either required street cannot
-establish joint success. The comparison tests the entire package, including
-extra CPU per decision, on this checkpoint and opponent.
+establish joint success.
+
+If the [Advanced Search replication](WIDE_P320_ADVANCED_FO2.md) has already
+completed, append `--control-run "$CONTROL"` to the initial match command with
+its Batch job name. The worker validates the four-hand journal, recalculates
+the full 10,000-deal control results and selects only the 2,000 matching deal
+IDs for all comparisons, including the individual control win rates. Each
+policy contributes 4,000 hands to the matched analysis. Precision is lower
+than in a 20,000-hand experiment. Repeating the same job with a new timestamp
+reuses the same deals and does not extend the sample.
+
+Otherwise the match reports only Combined Search against FO2. It preserves
+the same 97.5% interval and leaves joint success undetermined. After the
+replication finishes, set `RUN` to the completed Combined job and `CONTROL`
+to the completed replication. Run the following local analysis once.
+
+```bash
+python3 tools/compare_combined_fo2.py \
+  --match-run "$RUN" --control-run "$CONTROL" \
+  --output "outputs/$RUN-paired"
+```
+
+The analysis retrieves only reports, metadata and the two deal journals into
+temporary storage. It verifies the candidate journal digest, both opponent
+builds, policy, configuration, seed and complete deal IDs. It writes
+`comparison.json` and `summary.md` without submitting a job or replaying hands.
 
 ### Recovery
 
 The match periodically uploads an atomic compressed journal of complete
 two-seat groups after the first results and then every 50 groups or roughly
 five minutes when work has completed. An interruption can require replaying
-work since the last upload. Submit with a new name and the same assessment
-and control jobs. The solver identity, control files, seed and group IDs
-must match. Only missing groups are scheduled.
+work since the last upload. Use a fresh name and the same machine type. Include the original
+`--control-run "$CONTROL"` only if it was present at launch. The solver,
+thread allocation, reference files, seed and group IDs must match. Only
+missing groups are scheduled.
 
 ```bash
 PREVIOUS="$RUN"
 RUN="hulhe-p320-combined-fo2-$(date -u +%Y%m%d-%H%M%S)"
 python3 tools/launch_wide_p320_combined_fo2.py \
-  --stage match --run-name "$RUN" --assessment-run "$ASSESS" \
-  --control-run "$CONTROL" --resume-from "$PREVIOUS" \
+  --stage match --machine c4-highcpu-48 --run-name "$RUN" --resume-from "$PREVIOUS" \
   --output "outputs/cloud-$RUN" --execute
 ```
 
@@ -154,7 +200,7 @@ private holdings and strategy are unavailable to search.
 Preflight compares live regret tables, average strategies and river certificates
 against NumPy, injects cancellations, checks the native chance calculation
 against 44 explicit OpenSpiel showdowns and validates batched P320 inference
-on 4,418 holdings. Run the focused offline tests with a C++17 compiler:
+on 4,418 holdings. The focused offline tests require a C++17 compiler.
 
 ```bash
 python3 -m pytest -q tests/test_combined_fo2.py tests/test_advanced_fo2*.py tests/test_batch_runtime.py
