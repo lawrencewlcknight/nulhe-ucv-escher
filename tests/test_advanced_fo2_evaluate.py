@@ -431,8 +431,8 @@ def test_final_source_verification_revokes_confirmatory_results(tmp_path, monkey
     policy_hash = checkpointing.sha256_file(checkpoint)
     monkeypatch.setattr(evaluator, 'POLICY_SHA256', policy_hash)
     monkeypatch.setattr(evaluator, 'verify_implementation', lambda: None)
-    monkeypatch.setattr(evaluator, 'specification', lambda: dict(search={}, evaluation=dict(
-        groups=2, alpha=.025)))
+    monkeypatch.setattr(evaluator, 'specification', lambda **kw: dict(search={}, evaluation=dict(
+        groups=2, alpha=.025, seed=evaluator.SEED)))
     build = dict(bridge_sha256='frozen bridge identity')
     build_checks = []
 

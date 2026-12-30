@@ -8,8 +8,9 @@ import threading
 import time
 import traceback
 
-from .advanced_fo2_protocol import (PROTOCOL, SOURCE_URI, POLICY_SHA256,
-    MANIFEST_SHA256, specification, source_spec)
+from .advanced_fo2_protocol import (SOURCE_URI, POLICY_SHA256, ORIGINAL_EVALUATION,
+    MANIFEST_SHA256, specification, source_spec, replication_sources)
+from .advanced_fo2_replication import load_sample, verify_opponent, write_combined
 from .checkpointing import sha256_file
 from .experiment_runtime import run_child
 from .fo2_setup import verify_build
@@ -22,6 +23,7 @@ ANALYSIS_FILES = (
     'evaluation/design.json', 'evaluation/plan.json',
     'evaluation/confirmatory.json', 'evaluation/report.json',
     'evaluation/comparison_report.md', 'evaluation/progress.json',
+    'evaluation/combined.json', 'evaluation/combined_report.md',
     'fo2_setup.resources.json', 'evaluation.resources.json', 'failed_child.json',
 )
 FINAL_FILES = ('fo2_setup.log', 'evaluation.log',
@@ -111,15 +113,16 @@ def _log_tail(path, limit=16000):
         return handle.read().decode('utf-8', errors='replace')
 
 
-def run_cloud(workspace, output_uri, input_uri):
+def run_cloud(workspace, output_uri, input_uri, *, replication=False):
     output_uri, input_uri = validate_locations(output_uri, input_uri)
     root = Path(workspace).resolve()
     root.mkdir(parents=True, exist_ok=False)
     output = root/'results'
     output.mkdir()
-    design = specification()
+    design = specification(replication=replication)
     started = time.monotonic()
-    status = dict(protocol=PROTOCOL, status='PREPARING', output_uri=output_uri,
+    status = dict(protocol=design['protocol'], seed=design['evaluation']['seed'],
+                  status='PREPARING', output_uri=output_uri,
                   input_uri=input_uri, training=False, replay_downloaded=False,
                   pilot=False, planned_groups=design['evaluation']['groups'])
     stop, lock = threading.Event(), threading.Lock()
@@ -144,6 +147,11 @@ def run_cloud(workspace, output_uri, input_uri):
     final_status = 'FAILED'
     try:
         policy = prepare_source(root/'inputs', input_uri)
+        if replication:
+            stage('VERIFYING_ORIGINAL')
+            for name in ORIGINAL_EVALUATION:
+                storage('cp', input_uri+'/'+name, root/'inputs'/name)
+            original = load_sample(root/'inputs', replication=False)
         stage('PREPARING_FO2')
         assets = root/'fo2-assets'
         setup_log = output/'fo2_setup.log'
@@ -158,8 +166,11 @@ def run_cloud(workspace, output_uri, input_uri):
             print('FO2 setup failed. Final log tail:\n'+tail, file=sys.stderr, flush=True)
             raise RuntimeError('Fell Omen 2 setup failed or exceeded its 30-minute guard')
         build = verify_build(assets)
-        write_json(output/'provenance.json', dict(protocol=PROTOCOL,
-            source_uri=SOURCE_URI, staged_input_uri=input_uri, sources=source_spec(),
+        if replication:
+            verify_opponent(original.opponent_build, build)
+        write_json(output/'provenance.json', dict(protocol=design['protocol'],
+            source_uri=SOURCE_URI, staged_input_uri=input_uri,
+            sources=replication_sources() if replication else source_spec(),
             policy_sha256=POLICY_SHA256, manifest_sha256=MANIFEST_SHA256,
             source_read_only=True, training=False, replay_downloaded=False,
             full_training_state_downloaded=False, fo2_build=build))
@@ -171,6 +182,8 @@ def run_cloud(workspace, output_uri, input_uri):
             '--output', str(output/'evaluation'), '--config', str(output/'search_config.json'),
             '--workers', str(design['workers']),
             '--source-metadata', str(output/'provenance.json'), '--max-seconds', str(budget)]
+        if replication:
+            command.append('--replication')
         process = run_child(command, log, timeout=budget+120)
         status['evaluation_process'] = process
         write_json(output/'evaluation.resources.json', process)
@@ -194,6 +207,10 @@ def run_cloud(workspace, output_uri, input_uri):
             print('Evaluation incomplete or failed. Final log tail:\n'+tail, file=sys.stderr, flush=True)
             raise RuntimeError(f"Advanced FO2 evaluation did not complete: {status['evaluation_status']}")
         status['results'] = report['results']
+        if replication:
+            stage('COMBINING_RESULTS')
+            combined = write_combined(original, output/'evaluation', output_uri)
+            status['pooled'] = combined['pooled']
         final_status = 'COMPLETE'
     except BaseException as exc:
         status.update(reason=f'{type(exc).__name__}: {exc}', traceback=traceback.format_exc())
@@ -216,6 +233,7 @@ def main(argv=None):
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--output-uri', required=True)
     parser.add_argument('--input-uri', required=True)
+    parser.add_argument('--replication', action='store_true')
     run_cloud(**vars(parser.parse_args(argv)))
 
 

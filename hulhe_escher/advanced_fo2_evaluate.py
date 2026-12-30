@@ -37,7 +37,7 @@ def paired_group(game, blueprint, opponent, search_factory, config, *, seed,
         raise ValueError('Invalid phase/group random stream')
     streams = np.random.SeedSequence([seed, 0 if phase == 'pilot' else 1, group_id]).spawn(7)
     deck = np.random.default_rng(streams[0]).permutation(52)[:9]
-    row = dict(group_id=group_id, phase=phase, complete=False,
+    row = dict(group_id=group_id, phase=phase, seed=seed, complete=False,
         legs=dict(search=[], baseline=[]), diagnostics={}, search_decisions=0,
         baseline_decisions=0, opponent_decisions=0,
         adaptations=dict(search=0, baseline=0))
@@ -313,7 +313,7 @@ def evaluate_with_runner(runner, output, *, identity, config=None, source_metada
             with (output/'progress.jsonl').open('a') as handle:
                 handle.write(json.dumps(record, allow_nan=False)+'\n')
         runner.set_progress_callback(progress)
-    report = dict(status='INCOMPLETE_TIME_LIMIT', identity=identity, source_metadata=source_metadata,
+    report = dict(status='INCOMPLETE_TIME_LIMIT', identity=identity, source_metadata=source_metadata, seed=seed,
         search_config=config, plan=plan, planned_groups=groups, pilot_groups=0,
         pilot_excluded=False, sampling='fixed_sample_no_pilot', primary=list(PRIMARY),
         alpha_per_endpoint=alpha, missing_groups=groups)
@@ -345,10 +345,10 @@ def evaluate_with_runner(runner, output, *, identity, config=None, source_metada
 
 
 def run_evaluation(checkpoint, assets, output, *, config=None, workers=WORKERS,
-                   source_metadata=None, max_seconds=EVALUATION_SECONDS):
+                   source_metadata=None, max_seconds=EVALUATION_SECONDS, replication=False):
     from .checkpointing import sha256_file
     from .fo2_setup import verify_build
-    design = specification()
+    design = specification(replication=replication)
     verify_implementation()
     if config is None: config = design['search']
     if config != design['search'] or workers != WORKERS:
@@ -361,7 +361,7 @@ def run_evaluation(checkpoint, assets, output, *, config=None, workers=WORKERS,
     if Path(output).exists(): raise FileExistsError(output)
     build = verify_build(assets)
     started = time.monotonic()
-    runner = ProcessGroupRunner(checkpoint, assets, config, workers, SEED)
+    runner = ProcessGroupRunner(checkpoint, assets, config, workers, design['evaluation']['seed'])
     try:
         settings = {k:v for k,v in design['evaluation'].items() if k != 'max_seconds'}
         report = evaluate_with_runner(runner, output, identity=dict(sha256=POLICY_SHA256,
@@ -391,6 +391,7 @@ def main(argv=None):
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--config', type=Path)
     parser.add_argument('--source-metadata', type=Path)
+    parser.add_argument('--replication', action='store_true')
     parser.add_argument('--workers', type=int, default=WORKERS)
     parser.add_argument('--max-seconds', type=float, default=EVALUATION_SECONDS)
     args = vars(parser.parse_args(argv))

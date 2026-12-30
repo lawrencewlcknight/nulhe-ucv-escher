@@ -465,6 +465,11 @@ selects 1–4 million hands per matchup, targeting 90% power for 1 bb/100 with
 99.5% pairwise intervals. One Batch job produces a complete results matrix;
 it does not train or refit policies.
 
+The [Wide P320 advanced search replication](docs/WIDE_P320_ADVANCED_FO2.md)
+plays 20,000 fresh hands against Fell Omen 2 with search and 20,000 with the
+matched baseline. It reports the replication separately and combines both
+matches for a descriptive estimate over 40,000 hands per policy.
+
 The [Wide P200–P320 checkpoint round robin](docs/CHECKPOINT_ROUND_ROBIN.md)
 compares P200, P212, P224, P248, P272, P296, P308 and P320 in all 28 pairings.
 One million shared seat-swapped deal groups give two million hands per pairing.

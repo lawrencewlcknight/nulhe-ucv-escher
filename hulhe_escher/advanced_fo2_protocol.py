@@ -16,6 +16,17 @@ GROUPS = 10000
 EVALUATION_SECONDS = 12 * 3600
 TASK_SECONDS = 14 * 3600
 SEED = 12133201
+REPLICATION_SEED = 12133202
+REPLICATION_PROTOCOL = 'hulhe_wide_p320_advanced_fo2_replication_v1'
+BUCKET_REGION = 'europe-west1'
+# The successful retry kept the original submission's object prefix.
+ORIGINAL_JOB = 'hulhe-wide-p320-advanced-fo2-retry-20261213-132341'
+ORIGINAL_URI = DEFAULT_BUCKET + '/hulhe-wide-p320-advanced-fo2-20261213-030149'
+ORIGINAL_EVALUATION = {
+    'design.json': '6595db3d0346347ba3ef5c32d8d53d16e34ff1d2cb03005cf603504457388aa7',
+    'report.json': '8783268a3f5bbc98168cbeaa221e466efd46c4b83016e5023282f386a10ea60a',
+    'confirmatory.jsonl': '1f40256579fe7832807ff941c0fa58150b92d572039ae38a0cf9c0a9033f3a0b',
+}
 
 # Verified against the submitted archive of hulhe-wide-p320-search-20261209-211626.
 # Freeze the deployed algorithm, including its original opponent-belief model.
@@ -44,8 +55,17 @@ def source_spec():
     })
 
 
-def specification():
-    return dict(protocol=PROTOCOL, policy_label='wide_P320', source_uri=SOURCE_URI,
+def replication_sources():
+    """Use the original evaluation's verified copies in the current project."""
+    files = {name: dict(uri=ORIGINAL_URI+'/inputs/'+name, sha256=record['sha256'])
+             for name, record in source_spec()['files'].items()}
+    files.update({name: dict(uri=ORIGINAL_URI+'/evaluation/'+name, sha256=digest)
+                  for name, digest in ORIGINAL_EVALUATION.items()})
+    return dict(source_uri=ORIGINAL_URI, files=files)
+
+
+def specification(*, replication=False):
+    design = dict(protocol=PROTOCOL, policy_label='wide_P320', source_uri=SOURCE_URI,
         policy_sha256=POLICY_SHA256, manifest_sha256=MANIFEST_SHA256, iteration=9128,
         reference_search_run='hulhe-wide-p320-search-20261209-211626',
         search_implementation_sha256=verify_implementation(),
@@ -69,3 +89,14 @@ def specification():
         budget='12-hour evaluation ceiling, 14-hour emergency Batch ceiling including setup/publication; zero automatic retries',
         training=False, replay_downloaded=False, full_training_state_downloaded=False,
         safety='Original public-belief search, not a safe full-game resolving guarantee')
+    if replication:
+        if REPLICATION_SEED == SEED:
+            raise ValueError('Replication must use an independent seed')
+        design['evaluation']['seed'] = REPLICATION_SEED
+        design.update(protocol=REPLICATION_PROTOCOL, original_job=ORIGINAL_JOB,
+            original_uri=ORIGINAL_URI, original_seed=SEED,
+            original_evaluation_sha256=dict(ORIGINAL_EVALUATION),
+            planning='Independent replication on 10000 new deals with both seats per policy.',
+            runtime_caveat='Approximately ten hours based on the original matched evaluation.',
+            pooling='Test the replication separately. Pool only two complete samples for descriptive intervals.')
+    return design

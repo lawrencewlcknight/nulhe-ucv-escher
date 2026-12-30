@@ -6,13 +6,32 @@ Unmodified Wide P320 also plays FO2 on the same deals. That control separates
 winning against FO2 from improving the underlying policy's FO2 performance.
 There is no training, refitting, architecture change or replay download.
 
+## Independent replication
+
+The original match used seed `12133201`. The replication fixes the seed at
+`12133202` for 10,000 fresh deals. Both policies play FO2 from both seats on
+each deal, adding **20,000 hands with search and 20,000 baseline hands**.
+Changing the job timestamp alone repeats the same sample. Submit this
+replication once. A retry of the same seed cannot count as additional evidence.
+
+Use the replication alone to test the two predeclared endpoints below. The
+decision to replicate followed the original result, so the combined estimates
+are descriptive. The combined report includes only the two complete matches,
+giving **20,000 independent deals and 40,000 hands per policy**. It calculates
+the paired interval from the difference between policies on each deal.
+It excludes preliminary tests and any partial run.
+
 ## Frozen algorithm and inputs
 
 The source policy is `P320.pkl` from
-`hulhe-wide-p248-plus72-20261205-194115`, iteration 9,128. The launcher stages
-only this playable policy and its `continuation.json` into the new project's
-bucket before submitting Batch. Their SHA-256 identities are pinned and checked
-before loading and again after evaluation:
+`hulhe-wide-p248-plus72-20261205-194115`, iteration 9,128. The replication
+uses the copies archived by `hulhe-wide-p320-advanced-fo2-retry-20261213-132341`.
+That job retained the storage prefix `hulhe-wide-p320-advanced-fo2-20261213-030149`.
+The launcher stages the policy, training manifest and original evaluation's
+`design.json`, `report.json` and `confirmatory.jsonl` from this prefix.
+The VM verifies all five checksums and reconciles the original score and
+standard error for each endpoint with the four-hand records before play.
+It checks the policy and manifest again after evaluation.
 
 | Input | SHA-256 |
 |---|---|
@@ -79,25 +98,23 @@ opponent, not training-seed variation or full-game exploitability.
 - 12-hour evaluation ceiling; 14-hour emergency Batch task ceiling; no automatic retry.
 - FO2 setup has a separate 30-minute guard. Batch releases its VM and disk.
 
-Plan for **roughly 10–12 hours of evaluation**. The earlier 16-worker search
-experiment took 56.5 hours for 27,375 search duplicate pairs. Scaling that rate
-to 10,000 groups and assuming twice the throughput from 32 workers gives about
-10.3 hours. The new groups also include two inexpensive baseline hands, and FO2
-can induce different betting paths and search costs, so this is an estimate,
-not a promise that every group will fit. No pilot is run to refine it.
+Allow **roughly ten hours of evaluation** plus scheduling and setup. The
+original matched evaluation took 9 hours 53 minutes on the same VM type.
+Throughput varies with the betting paths and search effort on the new deals.
 
 The job ends as soon as the fixed sample completes. The 12-hour limit bounds
 evaluation time; the 14-hour emergency task limit also accommodates setup and
 publication. Neither limit guarantees a completed sample or significance.
 
-## Prepare or launch
+## Prepare or launch the replication
 
 Run from any terminal after the reviewed code is available locally:
 
 ```bash
 cd /Users/lawrenceknight/Documents/deep_cfr_v3/hulhe-ucv-escher
-RUN="hulhe-wide-p320-advanced-fo2-$(date -u +%Y%m%d-%H%M%S)"
+RUN="hulhe-wide-p320-advanced-fo2-rep-$(date -u +%Y%m%d-%H%M%S)"
 python3 tools/launch_wide_p320_advanced_fo2.py \
+  --replication \
   --run-name "$RUN" \
   --output "outputs/cloud-$RUN" \
   --execute
@@ -113,10 +130,10 @@ python3 tools/launch_wide_p320_advanced_fo2.py \
 ```
 
 Use a fresh run name. Create-only uploads prevent overwriting an experiment.
-The submitting login needs read access to the historical source and write
-access to the new bucket; the Batch service account reads only the staged
-new-project inputs. The launcher checks destination project, bucket ownership,
-enabled services and service account before submission. It snapshots the local
+The submitting login needs read and write access to the current project bucket.
+The launcher checks that it is a regional bucket in `europe-west1`, verifies
+ownership, services and service account, and runs Batch in `us-central1`.
+The Batch service account reads the staged inputs. The launcher snapshots local
 source, including uncommitted changes, so commit/push the reviewed code before
 the production run for a reproducible repository reference.
 
@@ -144,10 +161,16 @@ mkdir -p "$DEST/evaluation"
 for FILE in launch.json cloud_status.json specification.json search_config.json \
   provenance.json fo2_setup.resources.json evaluation.resources.json \
   evaluation/design.json evaluation/plan.json \
-  evaluation/confirmatory.json evaluation/report.json evaluation/comparison_report.md; do
+  evaluation/confirmatory.json evaluation/report.json evaluation/comparison_report.md \
+  evaluation/combined.json evaluation/combined_report.md; do
   gcloud storage cp "$URI/$FILE" "$DEST/$FILE"
 done
 ```
+
+`evaluation/report.json` gives the standalone replication test.
+`evaluation/combined_report.md` displays the two matches and pooled results
+side by side. `evaluation/combined.json` retains the exact estimates, sample
+sizes and both journal checksums.
 
 For an interrupted or failed run, later-stage files may be absent. Start with
 `cloud_status.json`, `evaluation/report.json` and `evaluation/plan.json` if
@@ -159,6 +182,7 @@ reanalysis if needed. `COMPLETE` is published only after final uploads succeed.
 
 ```bash
 python3 -m pytest -q tests/test_advanced_fo2_evaluate.py \
+  tests/test_advanced_fo2_replication.py \
   tests/test_advanced_fo2_process.py tests/test_advanced_fo2_cloud.py \
   tests/test_advanced_search_evaluate.py tests/test_advanced_search.py \
   tests/test_search_game.py tests/test_fell_omen2.py
