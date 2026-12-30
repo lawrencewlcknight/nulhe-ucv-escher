@@ -1,0 +1,161 @@
+# Wide P320 Combined Search against Fell Omen 2
+
+Run **the engineering assessment first**. It generates no poker scores and
+cannot submit a follow-up job. It needs only the two pinned P320 inputs archived
+by the original FO2 evaluation. The match is a separate, explicit submission.
+
+## 1. Engineering assessment
+
+From the Limit repository, run the following in zsh or bash. Omit `--execute`
+to build and inspect a local bundle without contacting Google Cloud.
+
+```bash
+ASSESS="hulhe-p320-combined-threads-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_combined_fo2.py \
+  --stage assessment --run-name "$ASSESS" \
+  --output "outputs/cloud-$ASSESS" --execute
+```
+
+Both stages use Google Batch in `praxis-citron-391817`, region `us-central1`,
+on one standard `c4-standard-48` with a 100 GB boot disk. Submission verifies
+that the destination bucket belongs to the project and is regional in
+`europe-west1`. A new run prefix is required. The job uses a single task
+with no automatic retry. The assessment has a three-hour emergency limit.
+
+| Threads per decision | Simultaneous decisions | Timed decisions across both passes |
+|---:|---:|---:|
+| 4 | 12 | 96 |
+| 6 | 8 | 64 |
+| 8 | 6 | 48 |
+| 12 | 4 | 32 |
+
+A barrier starts the same position on all workers using disjoint CPU sets
+that keep SMT siblings together. Torch and BLAS use one thread. Each worker
+evaluates an opening turn, a turn facing a bet, an opening river and a river
+facing a raise. Each decision starts with fresh beliefs reconstructed from
+the public history and P320. The second pass reverses the order of both
+layouts and positions. The four layouts run in sequence. With 60 seconds per
+decision, 4 layouts × 2 passes × 4 simultaneous decision waves take about
+32 minutes. **Allow approximately 40–55 minutes after VM allocation** for the
+assessment including installation, compilation, numerical checks, worker
+startup and uploads. Queue time and unusually slow dependency downloads are
+additional. This is a planning estimate.
+
+For each layout and position, take the median completed updates per second
+of total decision time across workers, then the median across passes. Select
+the smallest thread team retaining at least **95% of the 12-thread rate
+on each of the four positions** with all decisions admitted. A turn update
+counts once after evaluating both seats on all 48 public rivers. The rate
+includes range construction and finalisation. A slower configuration loses
+eligibility without interrupting the experiment. If smaller teams fall short,
+retain 12 threads. If the reference fails admission, report
+`REVIEW_REQUIRED` and refuse match submission. The selection measures these
+positions on this machine type. It does not establish an optimum for all
+game states or predict playing strength.
+
+Retrieve the small analytical files after completion. Set `RUN` to the actual
+job name if opening a new terminal. The same block works for the match.
+
+```bash
+RUN="$ASSESS"
+URI="gs://praxis-citron-391817-fhp-escher-results/hulhe/$RUN"
+DEST="outputs/$RUN-results"
+mkdir -p "$DEST"
+for FILE in launch.json design.json preflight.json cloud_status.json report.json summary.md
+do
+  gcloud storage cp "$URI/$FILE" "$DEST/$FILE"
+done
+cat "$DEST/summary.md"
+```
+
+The report contains the 240 individual measurements, worker allocations,
+timings, CPU usage, peak resident memory, complete update counts, fallback
+counts and selection. The match time projection uses per-street median latency
+and the first Limit Advanced FO2 sample's 15,315 turn and 12,472 river decisions.
+It excludes early-street work, FO2 calls, queueing and setup. Changes in betting
+paths or iteration ceilings can alter the actual duration.
+
+## 2. Matched FO2 comparison
+
+Review the assessment before submitting. Use the name of the **completed**
+[Advanced Search replication](WIDE_P320_ADVANCED_FO2.md) with seed
+`12133202` for `CONTROL`. If that job has yet to run, it can be submitted
+separately after the assessment. The December 13 match used another seed
+and cannot provide matched controls.
+
+```bash
+ASSESS="REPLACE_WITH_QUALIFIED_ASSESSMENT_JOB"
+CONTROL="REPLACE_WITH_COMPLETED_ADVANCED_FO2_REPLICATION_JOB"
+RUN="hulhe-p320-combined-fo2-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_combined_fo2.py \
+  --stage match --run-name "$RUN" --assessment-run "$ASSESS" \
+  --control-run "$CONTROL" --output "outputs/cloud-$RUN" --execute
+```
+
+The launcher checks the assessment and controls before staging or submitting
+paid compute. It recomputes the selection from raw measurements and verifies
+the control design, policy digest, complete paired journal and score statistics.
+The VM repeats these checks and verifies FO2's original source fingerprint
+and upstream commit. It plays **20,000 new hands** across 10,000 ordered deals
+with seats swapped. The same per-seat action streams, deck and solver seeds
+are used as in the control replication. The match adds one new policy to the
+two existing arms, giving 60,000 matched hands in total.
+
+Primary endpoints are Combined Search against FO2 and its paired difference
+from Advanced Search against FO2. Both use two-sided 97.5% Student intervals
+across independent deal means with a 5% Bonferroni family allowance. Joint
+success requires both lower bounds above zero. The difference from unmodified
+P320 and the two control scores have descriptive 95% intervals. One big blind
+equals 100 chips. Keep all fallback hands. The experiment requires every
+predeclared group, with no significance stopping or application-level match
+cutoff. A policy that never applies search on either required street cannot
+establish joint success. The comparison tests the entire package, including
+extra CPU per decision, on this checkpoint and opponent.
+
+### Recovery
+
+The match periodically uploads an atomic compressed journal of complete
+two-seat groups after the first results and then every 50 groups or roughly
+five minutes when work has completed. An interruption can require replaying
+work since the last upload. Submit with a new name and the same assessment
+and control jobs. The solver identity, control files, seed and group IDs
+must match. Only missing groups are scheduled.
+
+```bash
+PREVIOUS="$RUN"
+RUN="hulhe-p320-combined-fo2-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_combined_fo2.py \
+  --stage match --run-name "$RUN" --assessment-run "$ASSESS" \
+  --control-run "$CONTROL" --resume-from "$PREVIOUS" \
+  --output "outputs/cloud-$RUN" --execute
+```
+
+## Implementation and verification
+
+The [origin manifest](../hulhe_escher/data/combined_search_origin.json)
+records the original submitted archive of `hunl-p368-combined-search-20261218`.
+The C++17 learning and certificate kernels are byte-identical to that archive.
+They retain the native worker team, resident buffers, deterministic reductions,
+atomic bank switches and cancellation behaviour. The Python port uses the
+Wide P320 network at iteration 9,128, the Limit encoder and every legal native
+action through the fixed-limit cap. Card and strategic branches are cached
+within a hand. Betting interactions are recomputed for each public context.
+
+P320 plays preflop and flop unchanged. Turn linear CFR evaluates a frozen
+profile for both seats on all 48 rivers, with blocker masks and the 48/44
+chance adjustment. River uses alternating CFR+ and the local NashConv check.
+The cap is 1,048,576 updates, the minimum is 64, averaging begins after 16
+updates, and the learned mixture weight is updates divided by updates plus 64.
+The 60-second decision budget includes finalisation. A separate 75-second
+watchdog catches a stalled decision. Only the played strategy supplies future
+own-action likelihoods. Opponent likelihoods come from frozen P320. FO2's
+private holdings and strategy are unavailable to search.
+
+Preflight compares live regret tables, average strategies and river certificates
+against NumPy, injects cancellations, checks the native chance calculation
+against 44 explicit OpenSpiel showdowns and validates batched P320 inference
+on 4,418 holdings. Run the focused offline tests with a C++17 compiler:
+
+```bash
+python3 -m pytest -q tests/test_combined_fo2.py tests/test_advanced_fo2*.py tests/test_batch_runtime.py
+```

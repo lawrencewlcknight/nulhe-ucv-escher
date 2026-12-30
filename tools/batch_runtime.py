@@ -7,7 +7,7 @@ PYTHON_IMAGE = "docker.io/library/debian@sha256:c67e92c8099ba22853ab4cfda7cfb494
 VM_IMAGE = "projects/batch-custom-image/global/images/batch-cos-stable-official-20261110-00-p01"
 
 
-def bootstrap(command, uri, digest):
+def bootstrap(command, uri, digest, *, cpp=False):
     """Install the checkpoint-compatible runtime and preserve exit logs."""
     script = "\n".join([
         "set -Eeuo pipefail",
@@ -37,7 +37,7 @@ def bootstrap(command, uri, digest):
         "trap finish EXIT",
         "trap 'exit 143' TERM",
         "apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 update -qq",
-        "apt-get -o Acquire::Retries=3 install -y -qq ca-certificates curl gnupg default-jdk-headless python3-venv procps",
+        "apt-get -o Acquire::Retries=3 install -y -qq ca-certificates curl gnupg default-jdk-headless python3-venv procps" + (" g++" if cpp else ""),
         "curl --fail --retry 3 https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg",
         "echo 'deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main' > /etc/apt/sources.list.d/google-cloud-sdk.list",
         # GnuPG and a caller's restrictive umask can create root-only files.

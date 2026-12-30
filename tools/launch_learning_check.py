@@ -9,10 +9,17 @@ import subprocess
 import tarfile
 
 
-def source_archive(repository, destination):
+def source_archive(repository, destination, *, native_sources=()):
     # Explicit source allowlist: never upload .env, credentials, .git or outputs.
     packages = ("hulhe_escher", "unbiased_escher", "adaptive_escher", "vr_deep_cfr")
     with tarfile.open(destination, "w:gz") as archive:
+        for name in native_sources:
+            if name not in ('combined_kernel.cpp', 'parallel_kernel.cpp'):
+                raise ValueError('Unsupported native kernel')
+            path = repository / 'hulhe_escher' / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('Expected a regular native source file')
+            archive.add(path, arcname='hulhe_escher/'+name, recursive=False)
         for name in ("pyproject.toml", "README.md"):
             archive.add(repository / name, arcname=name, recursive=False)
         for package in packages:

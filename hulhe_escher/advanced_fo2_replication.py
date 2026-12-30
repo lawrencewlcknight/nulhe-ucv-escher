@@ -66,7 +66,8 @@ def load_sample(directory, *, replication) -> Sample:
             or any(r['phase'] != 'confirmatory' or type(r['group_id']) is not int
                    or (replication and r.get('seed') != seed) for r in rows)):
         raise ValueError('Invalid confirmation journal group identities or seeds')
-    scores = _validated_scores(rows)
+    # The Combined Search follow-up joins these observations by deal ID.
+    scores = _validated_scores(sorted(rows, key=lambda row: row['group_id']))
     for key, values in scores.items():
         measured = estimate(values, alpha=settings['alpha'] if key in spec['primary'] else .05)
         recorded = report['results'][key]

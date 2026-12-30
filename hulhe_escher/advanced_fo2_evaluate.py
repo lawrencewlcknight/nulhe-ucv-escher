@@ -26,12 +26,15 @@ PRIMARY = ('search_bb', 'delta_bb')
 
 
 def paired_group(game, blueprint, opponent, search_factory, config, *, seed,
-                 phase, group_id, deadline=math.inf, clock=time.monotonic, progress=None):
+                 phase, group_id, deadline=math.inf, clock=time.monotonic, progress=None,
+                 search_only=False):
     """Four full games, with common seat-action uniforms between matched arms.
 
     Independent streams: deal, two solver seeds, four action streams (two per
     candidate seat). The latter reset between arms, not between decision ordinals.
     Opponent probabilities are queried only to play FO2, never for search beliefs.
+    With archived controls, search_only plays just the two candidate legs.
+    Each leg has its own reset streams so omitting a control consumes no candidate RNG.
     """
     if phase not in ('pilot', 'confirmatory') or seed < 0 or group_id < 0:
         raise ValueError('Invalid phase/group random stream')
@@ -42,7 +45,7 @@ def paired_group(game, blueprint, opponent, search_factory, config, *, seed,
         baseline_decisions=0, opponent_decisions=0,
         adaptations=dict(search=0, baseline=0))
     for hero in (0, 1):
-        for arm in ('search', 'baseline'):
+        for arm in (('search',) if search_only else ('search', 'baseline')):
             if clock() >= deadline:
                 return row
             search = None
@@ -89,6 +92,9 @@ def paired_group(game, blueprint, opponent, search_factory, config, *, seed,
                 _add_counts(row['diagnostics'], search.diagnostics())
             if progress:
                 progress(json.loads(json.dumps(row)))
+    if search_only:
+        row.update(complete=True, scores=dict(search_bb=float(np.mean(row['legs']['search']))))
+        return row
     search, baseline = (float(np.mean(row['legs'][arm])) for arm in ('search', 'baseline'))
     row.update(complete=True, scores=dict(search_bb=search, baseline_bb=baseline,
                                          delta_bb=search-baseline))

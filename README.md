@@ -465,6 +465,11 @@ selects 1–4 million hands per matchup, targeting 90% power for 1 bb/100 with
 99.5% pairwise intervals. One Batch job produces a complete results matrix;
 it does not train or refit policies.
 
+The [Wide P320 Combined Search assessment](docs/WIDE_P320_COMBINED_FO2.md)
+compares 4, 6, 8 and 12 native threads per decision on a 48-vCPU machine.
+The separate FO2 match requires its verified selection and the matched
+Advanced Search replication. The assessment never starts a match.
+
 The [Wide P320 advanced search replication](docs/WIDE_P320_ADVANCED_FO2.md)
 plays 20,000 fresh hands against Fell Omen 2 with search and 20,000 with the
 matched baseline. It reports the replication separately and combines both

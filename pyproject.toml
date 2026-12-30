@@ -25,7 +25,7 @@ where = ["."]
 include = ["hulhe_escher*", "unbiased_escher*", "adaptive_escher*", "vr_deep_cfr*"]
 
 [tool.setuptools.package-data]
-hulhe_escher = ["data/*.json", "java/*.java"]
+hulhe_escher = ["data/*.json", "java/*.java", "*.cpp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
