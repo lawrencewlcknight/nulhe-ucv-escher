@@ -2,6 +2,7 @@
 """Prepare Wide P320 once, then submit the matched FO2 evaluations together."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +19,7 @@ from launch_p14_rebel_comparison import verify_cloud_destination, _validate_dest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from hulhe_escher.advanced_fo2_protocol import DEFAULT_ACCOUNT, DEFAULT_PROJECT, DEFAULT_REGION, BUCKET_REGION
-from hulhe_escher.combined_engineering import MACHINE, CPUS
+from hulhe_escher.combined_engineering import CPUS
 from hulhe_escher.range_v2_cloud import plan_for, validate_references, PREFIX
 from hulhe_escher.range_v2_fo2 import ARMS, NATIVE_SOURCES
 from hulhe_escher.checkpointing import sha256_file
@@ -45,8 +46,9 @@ def _bundle(source_hash, **options):
                    max_run_seconds=None,
                    labels=dict(experiment=PREFIX[plan['stage']].rstrip('-'), checkpoint='wide-p320'))
     job['allocationPolicy']['location'] = dict(allowedLocations=['regions/'+DEFAULT_REGION])
-    job['allocationPolicy']['instances'][0]['policy']['machineType'] = MACHINE
-    job['taskGroups'][0]['taskSpec']['computeResource'] = dict(cpuMilli=CPUS*1000, memoryMib=180000)
+    job['allocationPolicy']['instances'][0]['policy']['machineType'] = plan['machine']
+    job['taskGroups'][0]['taskSpec']['computeResource'] = dict(
+        cpuMilli=CPUS*1000, memoryMib=plan['memory_mib'])
     files = ['launch.json','cloud_status.json','design.json','preflight.json',
              'binding.json','report.json','summary.md']
     if not plan['prepare_run']:
@@ -90,23 +92,28 @@ def validate_prepared(output):
             or script != (output/'batch.sh').read_text()):
         raise ValueError('Bundle differs from the Range/DCFR v2 design')
     with tarfile.open(source) as archive:
-        for name in (*plan["implementation"], "data/combined_search_origin.json"):
+        for name in (*plan["implementation"], "combined_fo2_match.py", "data/combined_search_origin.json"):
             member = 'hulhe_escher/'+name
             if archive.extractfile(member).read() != (REPO/member).read_bytes():
                 raise ValueError('Stale Range v2 bundle. Prepare again.')
     return plan
 
 
-def evaluation_options(prepare_run):
-    # Stable names also protect a second invocation from buying the same matches.
+def evaluation_options(prepare_run, evaluation_stamp=None):
+    # Keep names stable unless a replacement pair needs a fresh timestamp.
     if not prepare_run or not prepare_run.startswith(PREFIX['prepare']):
         raise ValueError('Evaluation requires a shared --prepare-run')
     suffix = prepare_run[len(PREFIX['prepare']):]
+    if evaluation_stamp is not None:
+        stamp = datetime.strptime(evaluation_stamp, '%Y%m%d-%H%M%S')
+        if stamp.strftime('%Y%m%d-%H%M%S') != evaluation_stamp or evaluation_stamp == suffix:
+            raise ValueError('Use a fresh UTC evaluation timestamp in YYYYMMDD-HHMMSS format')
+        suffix = evaluation_stamp
     return [dict(stage=arm, run_name=PREFIX[arm]+suffix, prepare_run=prepare_run) for arm in ARMS]
 
 
-def build_evaluation(output, prepare_run):
-    options = evaluation_options(prepare_run)
+def build_evaluation(output, prepare_run, evaluation_stamp=None):
+    options = evaluation_options(prepare_run, evaluation_stamp)
     for opts in options:
         _bundle('0'*64, **opts)
     output = Path(output)
@@ -117,7 +124,8 @@ def build_evaluation(output, prepare_run):
         path = output/opts['stage']
         plans.append(build_bundle(path, shared_source=source, **opts))
         source = path/'source.tar.gz'
-    (output/'pair.json').write_text(_json(dict(prepare_run=prepare_run, jobs=[p['job_name'] for p in plans])))
+    (output/'pair.json').write_text(_json(dict(prepare_run=prepare_run, evaluation_stamp=evaluation_stamp,
+                                              jobs=[p['job_name'] for p in plans])))
     return plans
 
 
@@ -126,7 +134,8 @@ def prepared_jobs(output):
         return [(output, validate_prepared(output))]
     pair = json.loads((output/'pair.json').read_text())
     jobs = [(output/arm, validate_prepared(output/arm)) for arm in ARMS]
-    for (_, plan), opts in zip(jobs, evaluation_options(pair['prepare_run']), strict=True):
+    options = evaluation_options(pair['prepare_run'], pair.get('evaluation_stamp'))
+    for (_, plan), opts in zip(jobs, options, strict=True):
         if (any(plan[k] != v for k, v in opts.items()) or plan['resume_from']
                 or plan['source_sha256'] != jobs[0][1]['source_sha256']
                 or plan['references'] != jobs[0][1]['references']):
@@ -184,6 +193,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--stage', choices=['prepare', 'evaluate', *ARMS, 'both'],
                         help='Default is prepare. Use evaluate with --prepare-run to submit both scoring jobs.')
+    parser.add_argument('--evaluation-stamp', help='Fresh UTC YYYYMMDD-HHMMSS suffix for a replacement pair.')
     for key in ('run-name','prepare-run','resume-from'):
         parser.add_argument('--'+key)
     action = parser.add_mutually_exclusive_group()
@@ -197,17 +207,20 @@ def main(argv=None):
         submit(output)
         return
     args['stage'] = args['stage'] or 'prepare'
+    stamp = args.pop('evaluation_stamp')
+    if stamp is not None and args['stage'] != 'evaluate':
+        parser.error('Use --evaluation-stamp only with --stage evaluate')
     if args['stage'] == 'evaluate':
         if not args['prepare_run'] or args['run_name'] or args['resume_from']:
             parser.error('Use --stage evaluate --prepare-run NAME. Recover individual arms separately.')
-        plans = build_evaluation(output, args['prepare_run'])
+        plans = build_evaluation(output, args['prepare_run'], stamp)
     else:
         if not args['run_name']:
             parser.error('Specify --run-name')
         plans = [build_bundle(output, **args)]
     for plan in plans:
         print(_json({k:plan[k] for k in ('stage','job_name','prepare_run','project','region','uri',
-                                         'threads','workers','scored_hands')}))
+                                         'machine','memory_mib','threads','workers','scored_hands')}))
     if execute:
         submit(output)
 

@@ -38,9 +38,11 @@ def test_launcher_all_modes_no_external_services(tmp_path, stage, hands):
     assert plan["region"] == "us-central1" and plan["bucket_region"] == "europe-west1"
     assert not any(k.endswith((".npz", ".pkl", ".log", ".zip")) for k in plan["analysis_files"])
     job = json.loads((folder/"job.json").read_text())
-    assert job["allocationPolicy"]["instances"][0]["policy"]["machineType"] == "c4-standard-48"
+    machine, memory = (("c4-highcpu-48", 90000) if stage in match.ARMS else ("c4-standard-48", 180000))
+    assert job["allocationPolicy"]["instances"][0]["policy"]["machineType"] == plan["machine"] == machine
     task = job["taskGroups"][0]["taskSpec"]
     assert "maxRunDuration" not in task and task["computeResource"]["cpuMilli"] == 48000
+    assert task["computeResource"]["memoryMib"] == plan["memory_mib"] == memory
     assert task["maxRetryCount"] == 0
     subprocess.run(["bash","-n",str(folder/"batch.sh")], check=True)
     assert "hulhe_escher.range_v2_cloud" in (folder/"batch.sh").read_text()
@@ -78,17 +80,21 @@ def test_separate_agent_requires_correct_preparation():
             cloud.plan_for(arm, run(arm), run("prepare"), run(arm))
 
 
-def test_prepare_default_then_concurrent_submission(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stamp", [None, "20261231-140000"])
+def test_prepare_default_then_concurrent_submission(tmp_path, monkeypatch, stamp):
     first = tmp_path/"first"
     launcher.main(["--run-name", run("prepare"), "--output", str(first)])
     plan = launcher.validate_prepared(first)
     assert plan["arms"] == [] and plan["scored_hands"] == 0
     folder = tmp_path/"pair"
-    launcher.main(["--stage", "evaluate", "--prepare-run", run("prepare"), "--output", str(folder)])
+    extra = ["--evaluation-stamp", stamp] if stamp else []
+    launcher.main(["--stage", "evaluate", "--prepare-run", run("prepare"), "--output", str(folder), *extra])
     jobs = launcher.prepared_jobs(folder)
-    assert [p["job_name"] for _, p in jobs] == [run(arm) for arm in match.ARMS]
+    assert [p["job_name"] for _, p in jobs] == [cloud.PREFIX[arm]+(stamp or "test") for arm in match.ARMS]
     for _, p in jobs:
+        assert p["machine"] == "c4-highcpu-48" and p["memory_mib"] == 90000
         assert p["prepare_run"] == run("prepare") and p["scored_hands"] == 4000
+        assert p["seed"] == plan["seed"] == 12133202
         assert p["references"]["models.json"] == plan["uri"]+"/models.json"
         assert p["references"]["preparation-status.json"] == plan["uri"]+"/cloud_status.json"
     downloads, checked, staged, submitted = [], [], [], []
@@ -117,6 +123,41 @@ def test_prepare_default_then_concurrent_submission(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Bundle differs"):
         launcher.submit(folder)
     assert sorted(submitted) == list(match.ARMS)
+
+
+def test_replacement_names_keep_preparation_and_reject_original_timestamp():
+    for stamp in ("20261230-125859", "20261231", "20261331-120000", "retry"):
+        with pytest.raises(ValueError):
+            launcher.evaluation_options(cloud.ARCHIVED_PREPARATION, stamp)
+    for opts in launcher.evaluation_options(cloud.ARCHIVED_PREPARATION, "20261231-140000"):
+        plan = cloud.plan_for(**opts)
+        assert plan["run_name"] == cloud.PREFIX[plan["stage"]]+"20261231-140000"
+        assert plan["prepare_run"] == cloud.ARCHIVED_PREPARATION
+        assert not plan["resume_from"] and plan["groups_per_arm"] == 2000
+
+
+def test_original_preparation_requires_pinned_manifest_and_unchanged_solver(tmp_path, monkeypatch):
+    monkeypatch.setattr(match, "design", lambda inputs: {"machine": "c4-standard-48"})
+    plan = cloud.plan_for("general", run("general"), cloud.ARCHIVED_PREPARATION)
+    expected = dict(cloud.binding(plan, None), stage="prepare")
+    expected["implementation"] = {**plan["implementation"], "range_v2_cloud.py": cloud.ARCHIVED_DRIVER_SHA256}
+    models = tmp_path/"models.json"
+    models.write_text(json.dumps(dict(status="FROZEN", run=cloud.ARCHIVED_PREPARATION, binding=expected,
+                                      files={name:"a"*64 for name in prep.MODELS})))
+    status = dict(run=cloud.ARCHIVED_PREPARATION, stage="prepare", protocol=match.PROTOCOL, status="COMPLETE",
+                  output_uri=match.DEFAULT_BUCKET+"/"+cloud.ARCHIVED_PREPARATION, source_preserved=True,
+                  scored_hands=0, models_sha256=sha256_file(models))
+    (tmp_path/"preparation-status.json").write_text(json.dumps(status))
+    with pytest.raises(ValueError, match="archived preparation manifest"):
+        cloud.validate_references(plan, tmp_path)
+    monkeypatch.setattr(cloud, "ARCHIVED_MODELS_SHA256", status["models_sha256"])
+    design, manifest = cloud.validate_references(plan, tmp_path)
+    assert design["machine"] == "c4-highcpu-48" and design["assessment_machine"] == "c4-standard-48"
+    assert manifest["binding"] == expected
+    assert plan["implementation"]["range_v2_cloud.py"] == sha256_file(Path(cloud.__file__))
+    plan["implementation"]["range_dcfr_kernel.cpp"] = "f"*64
+    with pytest.raises(ValueError, match="Incompatible shared preparation"):
+        cloud.validate_references(plan, tmp_path)
 
 
 def test_pair_rejects_incomplete_or_changed_preparation(tmp_path, monkeypatch):
@@ -252,6 +293,7 @@ def test_shared_preparation_and_separate_jobs_with_fake_storage(tmp_path, monkey
     monkeypatch.setattr(cloud.eng, "LoadedHULHEPolicy", lambda *a:None)
     monkeypatch.setattr(cloud, "preflight", lambda *args,**opts:{})
     monkeypatch.setattr(cloud, "verify_discounted", lambda *args:{})
+    monkeypatch.setattr(cloud, "cgroup_peak_bytes", lambda: 123456)
     fake = {"fingerprint":"fo2", "upstream_commit":"rev"}
     monkeypatch.setattr(cloud, "prepare_fo2", lambda _:fake)
     monkeypatch.setattr(cloud, "verify_build", lambda _:fake)
@@ -282,6 +324,12 @@ def test_shared_preparation_and_separate_jobs_with_fake_storage(tmp_path, monkey
             store[plan["uri"]+"/inputs/"+f] = store.get(uri, b"{}")
         result = cloud.run_cloud(tmp_path/stage, stage, run(stage), prepare_run=parent)
         assert result["status"] == "COMPLETE" and result["scored_hands"] == 6*len(plan["arms"])
+        status = json.loads(store[plan["uri"]+"/cloud_status.json"])
+        design = json.loads(store[plan["uri"]+"/design.json"])
+        assert status["cgroup_peak_bytes"] == result["cgroup_peak_bytes"] == 123456
+        assert status["machine"] == result["machine"] == design["machine"] == plan["machine"]
+        assert result["binding"]["machine"] == plan["machine"]
+        assert design["assessment_machine"] == "c4-standard-48"
         if stage == "prepare":
             summary = (tmp_path/stage/"summary.md").read_text()
             assert "No scored hands" in summary and "+0.012000" in summary and "0.030000" in summary

@@ -468,7 +468,8 @@ it does not train or refit policies.
 The [Wide P320 Range/DCFR v2 study](docs/WIDE_P320_RANGE_V2_FO2.md)
 prepares the general agent and FO2 specialist once, keeping Wide P320 frozen.
 After reviewing the calibration results, submit both evaluations together.
-Each agent plays the same 2,000 deals in both seats against Fell Omen 2.
+Each agent uses one `c4-highcpu-48` to play the same 2,000 deals in both
+seats against Fell Omen 2. Shared preparation stays on `c4-standard-48`.
 
 The [Wide P320 Combined Search match](docs/WIDE_P320_COMBINED_FO2.md)
 plays 4,000 hands against FO2 with six concurrent hands and eight threads

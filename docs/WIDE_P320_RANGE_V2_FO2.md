@@ -2,7 +2,9 @@
 
 ## Study design
 
-Both agents use eight threads per decision on a `c4-standard-48`, with six concurrent matches. Each plays 4,000 hands against Fell Omen 2. One shared training stage produces the preflop table, first-stage predictor and six-style general model. The Wide P320 checkpoint stays frozen.
+Each evaluation uses one `c4-highcpu-48` with six concurrent matches and eight threads per decision. Each agent plays 4,000 hands against Fell Omen 2. Batch requests 48 vCPUs and 90,000 MiB per evaluation. Shared preparation remains on `c4-standard-48` with a 180,000 MiB request. The Wide P320 checkpoint stays frozen.
+
+For the replacement evaluations using the completed December 30 preparation, [start at step 3](#3-submit-both-evaluations-concurrently).
 
 The default job prepares both agents and stops for review. A separate command then submits both evaluation jobs concurrently. They share the frozen preparation, with one VM per agent. Only the specialist uses the FO2 calibration offsets.
 
@@ -70,19 +72,26 @@ Look for `COMPLETE`, `source_preserved: true` and zero scored hands. Review the 
 
 ### 3. Submit both evaluations concurrently
 
+The following command reuses the frozen models from the completed preparation. A fresh UTC timestamp keeps the new job names, local bundles and results separate from the two cancelled standard-VM evaluations. Both agents replay the entire matched sample on the new hardware. No hands from the cancelled runs enter these results.
+
 ```sh
-python3 tools/launch_wide_p320_range_v2_fo2.py --stage evaluate --prepare-run "$PREP" --output "outputs/cloud-$PREP/evaluation" --execute
+PREP="hulhe-p320-range-prepare-20261230-125859"
+STAMP="$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_range_v2_fo2.py \
+  --stage evaluate --prepare-run "$PREP" --evaluation-stamp "$STAMP" \
+  --output "outputs/cloud-$PREP/evaluation-$STAMP" --execute
 ```
 
-The launcher checks the final completion record and manifest checksum, validates both jobs against a single copy of the references and stages both jobs before requesting compute. Each worker verifies its frozen models against the same manifest. The two jobs inherit the timestamp of the preparation job. Running them together uses 96 vCPUs in `us-central1`. Batch may schedule them at different times. Submitting the same pair again cannot overwrite their previous launches.
+Save `STAMP` for the comparison. Both job names are recorded in `outputs/cloud-$PREP/evaluation-$STAMP/pair.json`. Generating another timestamp starts a new pair, so check Batch before any retry. For a new preparation, substitute its name for `PREP`. Omitting `--evaluation-stamp` reuses the preparation timestamp and would collide with the cancelled jobs for the preparation above.
+
+The launcher checks the completion record and manifest checksum, validates both jobs against a single copy of the references and stages them before requesting compute. Each worker verifies its frozen models against the same manifest. Running both jobs uses 96 vCPUs in `us-central1`. Batch may schedule them at different times.
 
 ### 4. Compare the paired results
 
-After both succeed, the following retrieves only the two small paired results files and creates a local comparison.
+After both succeed, use the evaluation timestamp from step 3. The following retrieves only the two small paired results files and creates a local comparison.
 
 ```sh
 BASE="gs://praxis-citron-391817-fhp-escher-results/hulhe"
-STAMP="${PREP#hulhe-p320-range-prepare-}"
 DEST="outputs/hulhe-p320-range-paired-$STAMP"
 mkdir -p "$DEST"
 for ARM in general specialist
@@ -96,7 +105,7 @@ The comparison requires identical preparation and model digests, deal IDs, oppon
 
 ### Monitoring and recovery
 
-The launch manifest lists analytical files under `analysis_files`. Monitor these jobs with the following command.
+The launch manifest lists analytical files under `analysis_files`. The status and report files record the VM type, requested memory in MiB and peak memory in bytes (`cgroup_peak_bytes`) when available. Monitor these jobs with the following command.
 
 ```sh
 gcloud batch jobs list --project=praxis-citron-391817 --location=us-central1 --filter='name~hulhe-p320-range' --format='table(name,status.state)'
@@ -107,7 +116,6 @@ The application imposes no overall elapsed-time cutoff. Individual searches reta
 If submission is interrupted, check Batch first. Submit only a missing arm with `--stage general` or `--stage specialist`, a fresh run name and the original `--prepare-run`. To resume a failed job with a recovery journal, also pass `--resume-from` using that job's name. For example, to recover the specialist job after it has started scoring, use the following commands.
 
 ```sh
-STAMP="${PREP#hulhe-p320-range-prepare-}"
 OLD="hulhe-p320-range-specialist-$STAMP"
 RUN="hulhe-p320-range-specialist-$(date -u +%Y%m%d-%H%M%S)"
 python3 tools/launch_wide_p320_range_v2_fo2.py --stage specialist --run-name "$RUN" --prepare-run "$PREP" --resume-from "$OLD" --output "outputs/cloud-$RUN" --execute

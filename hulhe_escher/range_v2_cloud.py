@@ -19,6 +19,7 @@ from .checkpointing import sha256_file
 from .combined_checks import fixture, preflight
 from .combined_oracle import CombinedOracle
 from .combined_fo2_cloud import _run
+from .combined_fo2_match import cgroup_peak_bytes
 from .fo2_setup import bridge_fingerprint, prepare as prepare_fo2, verify_build
 from .range_dcfr_search import DiscountedTurn
 from .search_beliefs import HANDS
@@ -26,6 +27,15 @@ from .range_v2_journal import Journal
 from .train import write_json
 
 PREFIX = {stage: "hulhe-p320-range-"+stage+"-" for stage in ("prepare", *match.ARMS, "both")}
+EVALUATION_MACHINE = "c4-highcpu-48"
+MEMORY_MIB = {eng.MACHINE: 180000, EVALUATION_MACHINE: 90000}
+
+# The archived preparation includes the VM driver in its implementation hashes.
+# Keep that exact manifest and driver pinned while checking all other files
+# (including the trained policy, solvers and model code) against the current run.
+ARCHIVED_PREPARATION = "hulhe-p320-range-prepare-20261230-125859"
+ARCHIVED_MODELS_SHA256 = "76490d17b8eeb383e4b142598c2d808f2d961346e311e5639a1fd53a476e923b"
+ARCHIVED_DRIVER_SHA256 = "17cd99dd2872e5a7d416e0ba55539578da4bb0af274f5a3048b8049d01027d0a"
 
 
 def implementation():
@@ -73,11 +83,13 @@ def plan_for(stage, run_name, prepare_run=None, resume_from=None):
     if resume_from:
         refs["recovery.json"] = _run(resume_from, PREFIX[stage])+"/recovery.json"
     arms = list(match.ARMS) if stage == "both" else [stage] if stage in match.ARMS else []
+    machine = EVALUATION_MACHINE if stage in match.ARMS else eng.MACHINE
     inputs = {name:dict(uri=ORIGINAL_URI+"/inputs/"+name, sha256=rec["sha256"])
               for name,rec in source_spec()["files"].items()}
     return dict(stage=stage, run_name=run_name, uri=uri, prepare_run=prepare_run, resume_from=resume_from,
                 protocol=match.PROTOCOL, references=refs, policy_inputs=inputs, arms=arms,
-                threads=match.MATCH_THREADS, workers=match.WORKERS, machine=eng.MACHINE,
+                threads=match.MATCH_THREADS, workers=match.WORKERS, machine=machine,
+                memory_mib=MEMORY_MIB[machine],
                 groups_per_arm=match.GROUPS, hands_per_arm=2*match.GROUPS, seed=match.REPLICATION_SEED,
                 scored_hands=len(arms)*2*match.GROUPS, assessment=match.ASSESSMENT,
                 assessment_sha256=match.ASSESSMENT_SHA256, engineering_selection=12,
@@ -92,7 +104,8 @@ def binding(plan, manifest):
 
 
 def validate_references(plan, inputs):
-    design = match.design(inputs)
+    design = dict(match.design(inputs), assessment_machine=eng.MACHINE,
+                  machine=plan["machine"], memory_mib=plan["memory_mib"])
     manifest = None
     if plan["prepare_run"]:
         # The manifest is uploaded before the final integrity checks. Only the
@@ -106,8 +119,13 @@ def validate_references(plan, inputs):
                 or status.get("models_sha256") != sha256_file(inputs/"models.json")):
             raise ValueError("Expected a completed, verified shared preparation")
         manifest = json.loads((inputs/"models.json").read_text())
+        expected = dict(binding(plan, None), stage="prepare")
+        if plan["prepare_run"] == ARCHIVED_PREPARATION:
+            if status["models_sha256"] != ARCHIVED_MODELS_SHA256:
+                raise ValueError("Unexpected archived preparation manifest")
+            expected["implementation"] = {**plan["implementation"], "range_v2_cloud.py": ARCHIVED_DRIVER_SHA256}
         if (manifest["status"] != "FROZEN" or manifest["run"] != plan["prepare_run"]
-                or manifest["binding"] != dict(binding(plan, None), stage="prepare")
+                or manifest["binding"] != expected
                 or set(manifest["files"]) != set(prep.MODELS)
                 or any(not re.fullmatch("[0-9a-f]{64}", v) for v in manifest["files"].values())):
             raise ValueError("Incompatible shared preparation")
@@ -178,7 +196,8 @@ def run_cloud(workspace, stage, run_name, **options):
     root.mkdir(parents=True, exist_ok=False)
     uri = plan["uri"]
     start = time.monotonic()
-    state = dict(run=run_name, stage=stage, output_uri=uri, protocol=match.PROTOCOL)
+    state = dict(run=run_name, stage=stage, output_uri=uri, protocol=match.PROTOCOL,
+                 machine=plan["machine"], memory_mib=plan["memory_mib"])
 
     def publish(name, value=None):
         if value is not None:
@@ -186,7 +205,8 @@ def run_cloud(workspace, stage, run_name, **options):
         storage("cp", root/name, uri+"/"+name)
 
     def progress(step, **fields):
-        publish("cloud_status.json", dict(state, status=step, elapsed_seconds=time.monotonic()-start, **fields))
+        publish("cloud_status.json", dict(state, status=step, elapsed_seconds=time.monotonic()-start,
+                                          cgroup_peak_bytes=cgroup_peak_bytes(), **fields))
 
     try:
         progress("PREPARING")
@@ -220,7 +240,7 @@ def run_cloud(workspace, stage, run_name, **options):
             stage_models(plan, manifest, journal.work, build)
         common = dict(protocol=match.PROTOCOL, preparation=manifest["run"], models=manifest["files"],
                       bridge=plan["bridge"], policy=match.POLICY_SHA256, seed=match.REPLICATION_SEED,
-                      threads=match.MATCH_THREADS, groups=match.GROUPS)
+                      threads=match.MATCH_THREADS, groups=match.GROUPS, machine=plan["machine"])
         compact = {}
         for arm in plan["arms"]:
             records = journal.batch(arm, match.GROUPS)
@@ -240,6 +260,7 @@ def run_cloud(workspace, stage, run_name, **options):
             if sha256_file(journal.work/name) != manifest["files"][name]:
                 raise ValueError("A frozen model changed")
         report = dict(status="COMPLETE", run=run_name, stage=stage, binding=common,
+                      machine=plan["machine"], memory_mib=plan["memory_mib"], cgroup_peak_bytes=cgroup_peak_bytes(),
                       scored_hands=plan["scored_hands"], agents=agents, results=results,
                       adjustment_applied=manifest["calibration"]["adjustment_applied"],
                       preparation_metrics={key:manifest[key] for key in (
