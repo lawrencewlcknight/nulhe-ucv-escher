@@ -330,10 +330,33 @@ def test_explicit_eight_thread_override_and_resume_provenance(tmp_path, eight_re
         study.validate_references(plan, tmp_path)
 
 
-def test_combined_independent_then_paired_without_replaying(tmp_path, monkeypatch, eight_refs):
+def archived_match(folder, study, build, monkeypatch):
+    plan = study.design('match', study.PRIOR_RUN, machine='c4-highcpu-48')
+    binding, _, _ = study.validate_references(plan, folder)
+    prior = sample_rows()
+    cloud.save_snapshot(folder/'prior.json.gz', study.PRIOR_RUN, binding, prior)
+    report = dict(study.result_for(prior, None), binding=binding, opponent_build=build)
+    (folder/'prior_report.json').write_text(json.dumps(report))
+    status = dict(status='COMPLETE', result_status='COMPLETE', machine=plan['machine'],
+                  source_preserved=True, opponent_preserved=True, completed_groups=study.GROUPS,
+                  run_name=study.PRIOR_RUN, output_uri=plan['output_uri'],
+                  journal_sha256=cloud.sha256_file(folder/'prior.json.gz'),
+                  report_sha256=cloud.sha256_file(folder/'prior_report.json'))
+    (folder/'prior_status.json').write_text(json.dumps(status))
+    monkeypatch.setattr(study, 'PRIOR_STATUS_SHA256', cloud.sha256_file(folder/'prior_status.json'))
+
+
+@pytest.mark.parametrize('stage', ['match', 'extension'])
+def test_combined_independent_then_paired_without_replaying(tmp_path, monkeypatch, eight_refs, stage):
     from compare_combined_fo2 import compare
     study, build = eight_refs
     monkeypatch.setattr(study,'GROUPS',3)
+    name = study.PREFIX[stage]+'test'
+    offset = 0
+    if stage == 'extension':
+        monkeypatch.setattr(study, 'EXTRA_GROUPS', 3)
+        archived_match(tmp_path, study, build, monkeypatch)
+        offset = 3
     monkeypatch.setattr(study, 'prepare_source', lambda folder, uri:folder.mkdir())
     monkeypatch.setattr(study, 'verify_inputs', lambda folder:None)
     monkeypatch.setattr(study, 'prepare_fo2', lambda folder:build)
@@ -350,17 +373,22 @@ def test_combined_independent_then_paired_without_replaying(tmp_path, monkeypatc
             if name:
                 (tmp_path/name).write_bytes(source.read_bytes())
     monkeypatch.setattr(study, 'storage', storage)
-    def play(checkpoint, assets, rows, save):
+    def play(checkpoint, assets, rows, save, *, stage):
+        assert study.deal_ids(stage).start == offset
         assert rows==[]
-        rows.extend(sample_rows()[::-1])
+        rows.extend(dict(r, group_id=r['group_id']+offset) for r in sample_rows()[::-1])
         save(rows)
     monkeypatch.setattr(study, 'collect', play)
-    status = study.run_cloud(tmp_path/'worker', 'match', PLAY, machine='c4-highcpu-48')
+    status = study.run_cloud(tmp_path/'worker', stage, name, machine='c4-highcpu-48')
     assert status['status']=='COMPLETE' and checks == [(8,)] and status['controls_pending']
     report = json.loads((tmp_path/'combined_report.json').read_text())
     assert report['results'] == {'combined_bb':estimate([1.,2.,3.],alpha=.025)}
     assert report['joint_success'] is None and report['matched_hands'] is None
     assert 'awaits' in study.render(report)
+    if stage == 'extension':
+        assert status['cumulative_hands'] == report['cumulative_hands'] == 12
+        assert report['pooled']['results']['combined_bb']['observations'] == [6]
+        assert 'Cumulative' in study.render(report)
 
     monkeypatch.setattr(study,'collect',lambda *a:pytest.fail('Repeated Combined hands'))
     control_uri = base.DEFAULT_BUCKET+'/'+CONTROL
@@ -370,15 +398,22 @@ def test_combined_independent_then_paired_without_replaying(tmp_path, monkeypatc
         source_metadata=dict(staged_input_uri=control_uri+'/inputs'))))
     (tmp_path/'report.json').write_text('{}')
     (tmp_path/'confirmatory.jsonl').write_text('fixture')
-    controls = Sample({},dict(search_bb=[1.,1.,1.5,20.],baseline_bb=[0.,1.,-1.,-20.]),build)
+    controls = Sample({},dict(search_bb=[5.]*offset+[1.,1.,1.5,20.],
+                              baseline_bb=[2.]*offset+[0.,1.,-1.,-20.]),build)
     monkeypatch.setattr(cloud,'load_sample',lambda *a,**kw:controls)
-    paired = compare(PLAY, CONTROL, tmp_path)
+    paired = compare(name, CONTROL, tmp_path)
     assert not paired['controls_pending'] and paired['matched_hands']==18
     assert paired['results']['combined_minus_advanced_bb'] == estimate([0.,1.,1.5],alpha=.025)
     assert paired['results']['combined_bb'] == report['results']['combined_bb']
+    if stage == 'extension':
+        pooled = paired['pooled']
+        delta = pooled['results']['combined_minus_advanced_bb']
+        assert delta['bb_per_100'] == pytest.approx(100*(-4-3-2+0+1+1.5)/6)
+        assert not delta['confirmatory'] and pooled['joint_success'] is None
+        assert 'descriptive' in study.render(paired)
     (tmp_path/'progress.json.gz').write_bytes(b'corrupted')
     with pytest.raises(ValueError,match='completion record'):
-        compare(PLAY, CONTROL, tmp_path)
+        compare(name, CONTROL, tmp_path)
 
 
 def test_combined_lower_memory_option_is_match_only(tmp_path):
@@ -437,3 +472,91 @@ def test_combined_4000_scheduler_recovery_and_matched_controls(tmp_path,monkeypa
     assert result['results']['combined_bb']['observations']==[2000]
     assert result['results']['combined_bb']==study.result_for(rows,None)['results']['combined_bb']
     assert match.validate_rows(rows)==set(range(2000))
+
+
+def test_extension_batch_is_locked_to_the_next_8000_hands(tmp_path):
+    from hulhe_escher import combined_fo2_match as study
+    name = study.PREFIX['extension']+'test'
+    folder = tmp_path/'extension'
+    launcher.main(['--output', str(folder), '--stage', 'extension', '--run-name', name])
+    plan = launcher.validate_prepared(folder)
+    assert plan['prior_run'] == 'hulhe-p320-combined-fo2-20261230-132254'
+    assert plan['references']['prior.json.gz'] == base.DEFAULT_BUCKET+'/'+plan['prior_run']+'/progress.json.gz'
+    assert (plan['first_group'], plan['last_group'], plan['groups']) == (2000, 5999, 4000)
+    assert plan['scored_hands'] == 8000 and plan['cumulative_hands'] == 12000
+    assert plan['machine'] == 'c4-highcpu-48' and plan['threads'] == 8 and plan['workers'] == 6
+    assert plan['seed'] == base.REPLICATION_SEED and plan['controls_pending']
+    assert plan['search'] == study.design('match', PLAY)['search'] and not plan['training']
+    assert plan['region'] == 'us-central1' and plan['bucket_region'] == 'europe-west1'
+    job = json.loads((folder/'job.json').read_text())
+    assert 'maxRunDuration' not in job['taskGroups'][0]['taskSpec']
+    assert '--stage extension' in (folder/'batch.sh').read_text()
+    subprocess.run(['bash','-n',str(folder/'batch.sh')],check=True)
+    with pytest.raises(ValueError):
+        study.design('match', name)
+    with pytest.raises(ValueError):
+        study.design('extension', name, resume_from=study.PRIOR_RUN)
+    with pytest.raises(ValueError):
+        study.design('extension', name, machine='c4-standard-48')
+
+
+def test_extension_recovers_only_new_ids_and_pools_independent_pairs(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from hulhe_escher import combined_fo2_match as study
+    prior = [dict(sample_rows()[0], group_id=i) for i in range(2000)]
+    def row(i):
+        return dict(sample_rows()[1+i%2], group_id=i)
+    scheduled, saved = [], []
+    class Pool:
+        def __init__(self, workers, **kwargs):
+            assert workers == 6 and kwargs['initializer'] == match._init
+        def __enter__(self): return self
+        def __exit__(self,*exc): pass
+        def submit(self, fn, group):
+            assert fn == match._task
+            scheduled.append(group)
+            future = Future()
+            future.set_result(row(group))
+            return future
+    monkeypatch.setattr(study, 'ProcessPoolExecutor', Pool)
+    monkeypatch.setattr(eng, 'allocate_cpu_sets', lambda n,t: [])
+    rows = [row(5999), row(2111)]
+    study.collect(tmp_path, tmp_path, rows, lambda r:saved.append(len(r)), stage='extension')
+    assert scheduled == [i for i in range(2000,5999) if i != 2111] and saved[-1] == 4000
+    study.collect(tmp_path, tmp_path, rows, lambda r:pytest.fail('replayed'), stage='extension')
+    result = study.result_for(rows, None, prior=prior)
+    assert result['results']['combined_bb'] == estimate([2.,3.]*2000, alpha=.025)
+    pooled = result['pooled']
+    assert pooled['hands_per_arm'] == result['cumulative_hands'] == 12000
+    score = pooled['results']['combined_bb']
+    expected = estimate([1.]*2000+[2.,3.]*2000, alpha=.025)
+    assert score['bb_per_100'] == expected['bb_per_100']
+    assert score['interval'] == expected['interval'] and score['observations'] == [6000]
+    assert not score['confirmatory'] and score['conclusion'] == 'descriptive'
+    for invalid in [rows[:-1], rows[:-1]+[row(1999)], rows[:-1]+[row(6000)], rows+[rows[0]]]:
+        with pytest.raises(ValueError):
+            study.result_for(invalid, None, prior=prior)
+
+
+def test_extension_verifies_prior_and_separates_resume_journal(tmp_path, monkeypatch, eight_refs):
+    study, build = eight_refs
+    monkeypatch.setattr(study, 'GROUPS', 3)
+    archived_match(tmp_path, study, build, monkeypatch)
+    name = study.PREFIX['extension']+'test'
+    plan = study.design('extension', name)
+    binding, _, empty = study.validate_references(plan, tmp_path)
+    assert not empty
+    retry = study.design('extension', name+'-retry', resume_from=name)
+    rows = [dict(sample_rows()[0], group_id=3)]
+    cloud.save_snapshot(tmp_path/'resume.json.gz', name, binding, rows)
+    assert study.validate_references(retry, tmp_path)[2] == rows
+    cloud.save_snapshot(tmp_path/'resume.json.gz', name, binding, sample_rows())
+    with pytest.raises(ValueError, match='outside'):
+        study.validate_references(retry, tmp_path)
+    for filename in ('prior.json.gz', 'prior_report.json', 'prior_status.json'):
+        path = tmp_path/filename
+        data = path.read_bytes()
+        path.write_bytes(data+b'X')
+        with pytest.raises(ValueError, match='original Combined'):
+            study.validate_references(plan, tmp_path)
+        path.write_bytes(data)

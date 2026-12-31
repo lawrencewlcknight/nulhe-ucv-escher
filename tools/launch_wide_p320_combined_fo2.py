@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the engineering assessment or the eight-thread Wide P320 Combined FO2 match."""
+"""Prepare the Wide P320 assessment, original FO2 match or 8,000-hand extension."""
 import argparse
 import hashlib
 import json
@@ -106,7 +106,7 @@ def submit(output):
     # before creating objects. Stage the exact bytes just checked.
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        if plan['stage'] == 'match':
+        if plan['stage'] != 'assessment':
             for name, remote in plan['references'].items():
                 subprocess.run(['gcloud','storage','cp',remote,str(folder/name)], check=True)
             binding, _, rows = validate_references(plan, folder)
@@ -129,9 +129,10 @@ def submit(output):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--stage', choices=PREFIX)
+    parser.add_argument('--stage', choices=PREFIX,
+                        help='Use extension to add 8,000 fresh hands to the original 4,000.')
     parser.add_argument('--machine', choices=MACHINE_MEMORY_MIB,
-                        help='Default c4-standard-48. The match also supports c4-highcpu-48.')
+                        help='The extension uses c4-highcpu-48. Other stages default to c4-standard-48.')
     parser.add_argument('--control-run', help='Optional completed Advanced Search replication for paired results')
     for key in ('run-name','assessment-run','resume-from'):
         parser.add_argument('--'+key)
@@ -149,6 +150,7 @@ def main(argv=None):
         parser.error('Specify --stage and --run-name')
     plan = build_bundle(output, **args)
     print(_json({k:plan[k] for k in ('stage','job_name','project','region','uri','scored_hands',
+                                      'first_group','last_group','prior_run','cumulative_hands',
                                       'machine','threads','workers','controls_pending') if k in plan}))
     if execute:
         submit(output)

@@ -1,9 +1,9 @@
 # Wide P320 Combined Search against Fell Omen 2
 
-The [engineering assessment](#1-engineering-assessment) is complete. Go to the
-[eight-thread match](#2-eight-thread-fo2-match) to run Wide P320 Combined Search
-against FO2. This is the original Combined agent, with the frozen Wide P320
-strategy on preflop and flop. It runs independently of Range/DCFR training.
+The engineering assessment and the first 4,000 hands are complete. Use the
+[8,000-hand extension](#3-extension-to-12000-hands) for the next sample.
+The original Combined agent uses the frozen Wide P320 strategy on preflop
+and flop. It runs independently of Range/DCFR training.
 
 ## 1. Engineering assessment
 
@@ -17,7 +17,7 @@ python3 tools/launch_wide_p320_combined_fo2.py \
   --output "outputs/cloud-$ASSESS" --execute
 ```
 
-Both stages use Google Batch in `praxis-citron-391817`, region `us-central1`,
+All stages use Google Batch in `praxis-citron-391817`, region `us-central1`,
 on one 48-vCPU C4 instance with a 100 GB boot disk. Submission verifies
 that the destination bucket belongs to the project and is regional in
 `europe-west1`. A new run prefix is required. The job uses a single task
@@ -175,6 +175,47 @@ python3 tools/launch_wide_p320_combined_fo2.py \
   --stage match --machine c4-highcpu-48 --run-name "$RUN" --resume-from "$PREVIOUS" \
   --output "outputs/cloud-$RUN" --execute
 ```
+
+## 3. Extension to 12,000 hands
+
+The `extension` stage adds **8,000 hands** against Fell Omen 2 to
+`hulhe-p320-combined-fo2-20261230-132254`. Run once from the repository root.
+Omit `--execute` for an offline preview.
+
+```bash
+RUN="hulhe-p320-combined-fo2-plus8k-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_combined_fo2.py \
+  --stage extension --run-name "$RUN" \
+  --output "outputs/cloud-$RUN" --execute
+```
+
+The launcher and VM verify the original completion record, report and compressed
+deal journal. They check the policy, FO2 build, solver and allocation, then
+recompute the original score and standard error from all 2,000 seat-swapped
+deals. The original files stay under their existing prefix.
+
+Seed `12133202` and the absolute deal ID determine the random streams. The first
+match used IDs 0–1,999. This job plays IDs **2,000–5,999** in both seats. Each
+decision uses the same 60-second budget with eight solver threads. Six workers
+share one `c4-highcpu-48`. Allow about **30 hours of play** based on the first
+match, plus provisioning and setup. The job runs to the fixed sample size.
+
+The two primary tests use only the 4,000 new independent deal means, with
+the same 97.5% intervals as the original experiment. The second test requires
+the Advanced Search replication. Pass `--control-run "$CONTROL"` if available
+or run the deferred comparison command above with the extension run name.
+Controls are paired by absolute ID. No extra control hands are played here.
+
+For analysis, download `cloud_status.json` and `report.json`. The top-level
+results cover the new 8,000 hands. The `pooled` section recomputes estimates
+and uncertainty from all 6,000 deal means across 12,000 hands. The pooled
+intervals are descriptive because the first result informed the extension.
+
+For recovery, set `PREVIOUS` to the interrupted extension's name, choose a
+fresh `RUN` with the same prefix, and add `--resume-from "$PREVIOUS"` to the
+extension command. Keep any control selection unchanged. The recovery journal
+contains only completed new pairs. Changing the timestamp alone repeats the
+same sample.
 
 ## Implementation and verification
 

@@ -475,6 +475,9 @@ plays 4,000 hands against FO2 with six concurrent hands and eight threads
 per hand. The optional `c4-highcpu-48` VM retains 48 vCPUs with 96 GiB RAM. The completed assessment selected 12 threads under its 95% rule.
 The match records the override and supports pairing the results with the
 Advanced Search replication before or after scoring.
+The [8,000-hand extension](docs/WIDE_P320_COMBINED_FO2.md#3-extension-to-12000-hands)
+uses the next 4,000 seat-swapped deals on `c4-highcpu-48` and also reports
+descriptive results over all 12,000 hands.
 
 The [Wide P320 advanced search replication](docs/WIDE_P320_ADVANCED_FO2.md)
 plays 20,000 fresh hands against Fell Omen 2 with search and 20,000 with the

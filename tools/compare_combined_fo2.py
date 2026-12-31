@@ -16,13 +16,18 @@ from hulhe_escher.checkpointing import sha256_file
 from hulhe_escher.train import write_json
 
 
+def match_stage(run):
+    return 'extension' if run.startswith(study.PREFIX['extension']) else 'match'
+
+
 def compare(match_run, control_run, folder):
     """Require the complete, unchanged candidate journal and the prespecified controls."""
     if not control_run:
         raise ValueError('A completed Advanced Search replication is required')
     status = json.loads((folder/'combined_status.json').read_text())
-    candidate = study.design('match', match_run, machine=status['machine'])
-    paired = study.design('match', match_run, control_run=control_run, machine=status['machine'])
+    stage = match_stage(match_run)
+    candidate = study.design(stage, match_run, machine=status['machine'])
+    paired = study.design(stage, match_run, control_run=control_run, machine=status['machine'])
     journal = folder/'progress.json.gz'
     if (status.get('status') != 'COMPLETE' or status.get('run_name') != match_run
             or status.get('output_uri') != candidate['output_uri']
@@ -42,13 +47,18 @@ def compare(match_run, control_run, folder):
             or report['binding'] != expected or not report['controls_pending']):
         raise ValueError('Incompatible Combined Search report')
     verify_opponent(controls.opponent_build, report['opponent_build'])
-    result = study.result_for(data['rows'], controls)
-    before, after = report['results']['combined_bb'], result['results']['combined_bb']
-    if (any(not math.isclose(before[k], after[k], abs_tol=1e-10)
-            for k in ('bb_per_100', 'standard_error_bb100', 'confidence'))
-            or any(not math.isclose(a, b, abs_tol=1e-8)
-                   for a, b in zip(before['interval'], after['interval'], strict=True))):
-        raise ValueError('Combined Search score differs from the completed match')
+    prior = study.prior_rows(folder) if stage == 'extension' else None
+    result = study.result_for(data['rows'], controls, prior=prior)
+    samples = [(report, result)]
+    if prior is not None:
+        samples.append((report['pooled'], result['pooled']))
+    for saved, computed in samples:
+        before, after = saved['results']['combined_bb'], computed['results']['combined_bb']
+        if (any(not math.isclose(before[k], after[k], abs_tol=1e-10)
+                for k in ('bb_per_100', 'standard_error_bb100', 'confidence'))
+                or any(not math.isclose(a, b, abs_tol=1e-8)
+                       for a, b in zip(before['interval'], after['interval'], strict=True))):
+            raise ValueError('Combined Search score differs from the completed match')
     return dict(result, binding=binding, match_run=match_run, control_run=control_run,
                 journal_sha256=status['journal_sha256'])
 
@@ -59,7 +69,7 @@ def main():
     parser.add_argument('--control-run', required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    plan = study.design('match', args.match_run, control_run=args.control_run)
+    plan = study.design(match_stage(args.match_run), args.match_run, control_run=args.control_run)
     files = dict(plan['references'])
     for target, source in (('combined_status.json', 'cloud_status.json'),
                            ('combined_report.json', 'report.json'),

@@ -8,6 +8,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict
 import gzip
 import json
+import math
 import multiprocessing as mp
 from pathlib import Path
 from statistics import median
@@ -34,11 +35,29 @@ ASSESSMENT_SHA256 = '4a51fbf2c0f4b3796d7d4004c0a5779c430277b4d2d92a1b1ab393ed2aa
 THREADS = 8
 WORKERS = eng.CPUS // THREADS
 GROUPS = 2000
+EXTRA_GROUPS = 4000
+PRIOR_RUN = 'hulhe-p320-combined-fo2-20261230-132254'
+PRIOR_STATUS_SHA256 = 'f67d1d8e6bebc24994d10ff36495a5b0857a65c92584113714002e25361e1199'
+EXTENSION_PROTOCOL = 'wide_p320_combined_fo2_plus8k_v1'
+EXTENSION_MACHINE = 'c4-highcpu-48'
 MACHINE_MEMORY_MIB = {eng.MACHINE: 180000, 'c4-highcpu-48': 90000}
-PREFIX = original.PREFIX
+PREFIX = dict(original.PREFIX, extension='hulhe-p320-combined-fo2-plus8k-')
+
+
+def deal_ids(stage):
+    """Absolute IDs drive the deck, seat streams and solver seeds across all arms."""
+    if stage == 'match':
+        return range(GROUPS)
+    if stage == 'extension':
+        return range(GROUPS, GROUPS + EXTRA_GROUPS)
+    raise ValueError('Expected match or extension')
 
 
 def design(stage, run_name, assessment_run=None, control_run=None, resume_from=None, machine=None):
+    if stage == 'extension':
+        if machine not in (None, EXTENSION_MACHINE):
+            raise ValueError('The extension must use the original c4-highcpu-48 machine')
+        machine = EXTENSION_MACHINE
     machine = eng.MACHINE if machine is None else machine
     if machine not in MACHINE_MEMORY_MIB:
         raise ValueError('Expected a supported 48-vCPU C4 machine')
@@ -47,36 +66,47 @@ def design(stage, run_name, assessment_run=None, control_run=None, resume_from=N
             raise ValueError('Reproduce the engineering assessment on its original machine')
         return dict(original.design(stage, run_name, assessment_run, control_run, resume_from),
                     machine=machine)
-    if stage != 'match':
-        raise ValueError('Unknown Combined Search stage')
+    ids = deal_ids(stage)
+    if stage == 'match' and run_name.startswith(PREFIX['extension']):
+        raise ValueError('Use the extension stage for the additional 8,000 hands')
     assessment_run = ASSESSMENT if assessment_run is None else assessment_run
     if assessment_run != ASSESSMENT:
         raise ValueError('The eight-thread match is bound to '+ASSESSMENT)
-    uri = original._run(run_name, PREFIX['match'])
+    uri = original._run(run_name, PREFIX[stage])
     assessment = original._run(assessment_run, PREFIX['assessment'])
     refs = {'assessment.json': assessment+'/report.json',
             'assessment_status.json': assessment+'/cloud_status.json',
             'opponent.json': ORIGINAL_URI+'/evaluation/report.json'}
     if control_run is not None:
         # Use the original complete four-hand journal checks whenever available.
-        paired = original.design(stage, run_name, assessment_run, control_run)
+        paired = original.design('match', run_name, assessment_run, control_run)
         refs.update(paired['references'])
+    if stage == 'extension':
+        prior = original._run(PRIOR_RUN, PREFIX['match'])
+        refs.update({'prior_status.json': prior+'/cloud_status.json',
+                     'prior_report.json': prior+'/report.json',
+                     'prior.json.gz': prior+'/progress.json.gz'})
     if resume_from is not None:
         if resume_from == run_name:
             raise ValueError('Use a new resume prefix')
-        refs['resume.json.gz'] = original._run(resume_from, PREFIX['match'])+'/progress.json.gz'
+        refs['resume.json.gz'] = original._run(resume_from, PREFIX[stage])+'/progress.json.gz'
     inputs = {k: dict(uri=ORIGINAL_URI+'/inputs/'+k, sha256=v['sha256'])
               for k, v in source_spec()['files'].items()}
-    return dict(stage=stage, run_name=run_name, output_uri=uri, protocol=eng.MATCH,
+    plan = dict(stage=stage, run_name=run_name, output_uri=uri, protocol=eng.MATCH,
                 identity=eng.identity(), policy_inputs=inputs, training=False,
                 assessment_run=assessment_run, assessment_sha256=ASSESSMENT_SHA256,
                 control_run=control_run, resume_from=resume_from, references=refs,
                 machine=machine, threads=THREADS, workers=WORKERS, engineering_selection=12, thread_override=True,
                 search=asdict(CombinedSearchConfig(solver_threads=THREADS)),
-                groups=GROUPS, seed=REPLICATION_SEED, scored_hands=2*GROUPS,
-                controls_pending=control_run is None, matched_hands=6*GROUPS if control_run else None,
+                groups=len(ids), seed=REPLICATION_SEED, scored_hands=2*len(ids),
+                controls_pending=control_run is None, matched_hands=6*len(ids) if control_run else None,
                 primary=list(match.PRIMARY), alpha_per_primary=.025,
                 stopping='All predeclared deal IDs, no outcome or elapsed time stopping.')
+    if stage == 'extension':
+        plan.update(protocol=EXTENSION_PROTOCOL, prior_run=PRIOR_RUN, prior_status_sha256=PRIOR_STATUS_SHA256,
+                    first_group=ids.start, last_group=ids.stop-1, cumulative_hands=2*ids.stop,
+                    inference='Fresh deals only for primary tests. Pooled estimates are descriptive.')
+    return plan
 
 
 def _json(path):
@@ -85,8 +115,10 @@ def _json(path):
 
 def _allocation(plan, folder):
     path = folder/'assessment.json'
+    ids = deal_ids(plan['stage'])
     if (plan['assessment_run'] != ASSESSMENT or sha256_file(path) != ASSESSMENT_SHA256
-            or plan['threads'] != THREADS or plan['workers'] != WORKERS or plan['groups'] != GROUPS):
+            or plan['threads'] != THREADS or plan['workers'] != WORKERS or plan['groups'] != len(ids)
+            or plan.get('first_group', 0) != ids.start or plan.get('last_group', ids.stop-1) != ids.stop-1):
         raise ValueError('Expected the assessed eight-thread Combined Search configuration')
     status = _json(folder/'assessment_status.json')
     report = _json(path)
@@ -107,11 +139,53 @@ def _allocation(plan, folder):
                 assessment_machine=eng.MACHINE, machine=plan['machine'],
                 threshold=eng.THRESHOLD, measured_ratios=layout['ratios'],
                 eligible=layout['eligible'], thread_override=True,
-                projected_search_hours=seconds*GROUPS/(3600*WORKERS*10000))
+                projected_search_hours=seconds*len(ids)/(3600*WORKERS*10000))
+
+
+def _binding(plan, folder):
+    binding = dict(protocol=plan['protocol'], identity=plan['identity'], seed=plan['seed'],
+                   groups=plan['groups'], threads=THREADS, workers=WORKERS,
+                   allocation=_allocation(plan, folder), search=plan['search'],
+                   control_run=plan['control_run'],
+                   references={k:sha256_file(folder/k) for k in plan['references'] if k!='resume.json.gz'})
+    if plan['stage'] == 'extension':
+        binding.update(first_group=plan['first_group'], last_group=plan['last_group'], prior_run=PRIOR_RUN)
+    return binding
+
+
+def prior_rows(folder):
+    """Reconcile the original signed-off result with both legs of every archived deal."""
+    if sha256_file(folder/'prior_status.json') != PRIOR_STATUS_SHA256:
+        raise ValueError('Unexpected original Combined Search completion record')
+    status = _json(folder/'prior_status.json')
+    plan = design('match', PRIOR_RUN, machine=EXTENSION_MACHINE)
+    if (status['status'] != 'COMPLETE' or status['result_status'] != 'COMPLETE'
+            or status['run_name'] != PRIOR_RUN or status['output_uri'] != plan['output_uri']
+            or not status['opponent_preserved'] or not status['source_preserved']
+            or status['completed_groups'] != GROUPS or status['machine'] != EXTENSION_MACHINE
+            or status['report_sha256'] != sha256_file(folder/'prior_report.json')
+            or status['journal_sha256'] != sha256_file(folder/'prior.json.gz')):
+        raise ValueError('Incomplete or inconsistent original Combined Search artifacts')
+    report = _json(folder/'prior_report.json')
+    with gzip.open(folder/'prior.json.gz', 'rt') as stream:
+        saved = json.load(stream)
+    expected = _binding(plan, folder)
+    if (saved['run_name'] != PRIOR_RUN or saved['binding'] != expected
+            or report['binding'] != expected or report['status'] != 'COMPLETE'
+            or report['completed_groups'] != GROUPS or report['new_hands'] != 2*GROUPS):
+        raise ValueError('Original Combined Search settings do not match the archived run')
+    verify_opponent(_json(folder/'opponent.json')['opponent_build'], report['opponent_build'])
+    rows = saved['rows']
+    score = result_for(rows, None)['results']['combined_bb']
+    recorded = report['results']['combined_bb']
+    if any(not math.isclose(score[key], recorded[key], abs_tol=1e-10)
+           for key in ('bb_per_100', 'standard_error_bb100')):
+        raise ValueError('Original Combined Search returns disagree with the published result')
+    return rows
 
 
 def validate_references(plan, folder):
-    allocation = _allocation(plan, folder)
+    binding = _binding(plan, folder)
     if sha256_file(folder/'opponent.json') != ORIGINAL_EVALUATION['report.json']:
         raise ValueError('Wrong original FO2 opponent record')
     build = _json(folder/'opponent.json')['opponent_build']
@@ -122,10 +196,8 @@ def validate_references(plan, folder):
         paired = original.design('match', plan['run_name'], plan['assessment_run'], plan['control_run'])
         _, controls, _ = original.validate_references(paired, folder)
         verify_opponent(build, controls.opponent_build)
-    binding = dict(protocol=plan['protocol'], identity=plan['identity'], seed=plan['seed'],
-                   groups=plan['groups'], threads=THREADS, workers=WORKERS, allocation=allocation,
-                   search=plan['search'], control_run=plan['control_run'],
-                   references={k:sha256_file(folder/k) for k in plan['references'] if k!='resume.json.gz'})
+    if plan['stage'] == 'extension':
+        prior_rows(folder)
     rows = []
     if plan['resume_from']:
         with gzip.open(folder/'resume.json.gz','rt') as stream:
@@ -133,24 +205,27 @@ def validate_references(plan, folder):
         if saved['binding'] != binding or saved['run_name'] != plan['resume_from']:
             raise ValueError('Resume journal belongs to a different experiment')
         rows = saved['rows']
-        validate_sample(rows)
+        validate_sample(rows, ids=deal_ids(plan['stage']))
     return binding, controls, rows
 
 
-def validate_sample(rows, *, complete=False):
-    """Retain the archived row checks, but restrict this match to its first 2,000 IDs."""
+def validate_sample(rows, *, ids=None, complete=False):
+    """Keep the archived row checks and enforce the exact prespecified ID range."""
+    if ids is None:
+        ids = deal_ids('match')
     seen = match.validate_rows(rows)
-    if any(i >= GROUPS for i in seen) or (complete and len(seen) != GROUPS):
+    if any(i not in ids for i in seen) or (complete and len(seen) != len(ids)):
         raise ValueError('Combined deals outside the planned sample or incomplete')
     return seen
 
 
-def collect(checkpoint, assets, rows, save):
+def collect(checkpoint, assets, rows, save, *, stage='match'):
     """Schedule only this sample using the assessment-pinned worker and solver."""
-    done = validate_sample(rows)
-    if len(done) == GROUPS:
+    ids = deal_ids(stage)
+    done = validate_sample(rows, ids=ids)
+    if len(done) == len(ids):
         return
-    missing = iter(i for i in range(GROUPS) if i not in done)
+    missing = iter(i for i in ids if i not in done)
     ctx = mp.get_context('spawn')
     allocations = ctx.Queue()
     saved_at, saved_n = time.monotonic(), len(rows)
@@ -173,7 +248,7 @@ def collect(checkpoint, assets, rows, save):
                     row = task.result()
                     if row['group_id'] != pending.pop(task):
                         raise RuntimeError('Worker returned a different deal')
-                    validate_sample([row])
+                    validate_sample([row], ids=ids)
                     rows.append(row)
                 if len(rows) > saved_n and (not saved_n or len(rows)-saved_n >= 50
                                            or time.monotonic()-saved_at >= 300):
@@ -195,8 +270,8 @@ def cgroup_peak_bytes():
     return None
 
 
-def result_for(rows, controls):
-    validate_sample(rows, complete=True)
+def _summarize(rows, controls, ids, *, descriptive=False):
+    validate_sample(rows, ids=ids, complete=True)
     ordered = sorted(rows, key=lambda r: r['group_id'])
     metrics = {}
     for street, key in ((2, 'turn'), (3, 'river')):
@@ -218,7 +293,7 @@ def result_for(rows, controls):
         # Pair exactly the same IDs for both raw scores and differences.
         for arm, key in (('advanced', 'search_bb'), ('baseline', 'baseline_bb')):
             source = controls.scores[key]
-            if len(source) < GROUPS:
+            if len(source) < ids.stop:
                 raise ValueError('Incomplete control sample')
             matched = [source[r['group_id']] for r in ordered]
             values[arm+'_bb'] = matched
@@ -226,49 +301,80 @@ def result_for(rows, controls):
     results = {}
     for key, data in values.items():
         primary = key in match.PRIMARY
-        score = estimate(data, alpha=.025 if primary else .05, complete=applied and primary)
-        if not applied or not primary:
+        score = estimate(data, alpha=.025 if primary else .05, complete=applied and primary and not descriptive)
+        if descriptive or not applied or not primary:
             score.update(confirmatory=False, conclusion='descriptive')
         results[key] = score
-    joint = None if controls is None else all(
+    joint = None if controls is None or descriptive else all(
         results[k]['confirmatory'] and results[k]['interval'][0] > 0 for k in match.PRIMARY)
     return dict(protocol=eng.MATCH, status='COMPLETE' if applied else 'INSUFFICIENT_SEARCH',
-                seed=REPLICATION_SEED, threads=THREADS, workers=WORKERS, completed_groups=GROUPS,
-                hands_per_arm=2*GROUPS, new_hands=2*GROUPS, matched_hands=6*GROUPS if controls else None,
+                seed=REPLICATION_SEED, threads=THREADS, workers=WORKERS, completed_groups=len(ids),
+                hands_per_arm=2*len(ids), new_hands=2*len(ids), matched_hands=6*len(ids) if controls else None,
                 metrics=metrics, primary=list(match.PRIMARY), results=results,
                 fo2_adaptations=sum(r['adaptations'] for r in rows),
                 peak_solver_bytes=max(r['peak_accounted_bytes'] for r in rows),
                 unit='bb/100 (100 chips per big blind)', controls_pending=controls is None, joint_success=joint)
 
 
+def result_for(rows, controls, *, prior=None):
+    if prior is None:
+        return _summarize(rows, controls, deal_ids('match'))
+    ids = deal_ids('extension')
+    validate_sample(prior, complete=True)
+    fresh = _summarize(rows, controls, ids)
+    # Pool raw duplicate-pair means so each independent deal contributes exactly once.
+    pooled = _summarize(prior + rows, controls, range(ids.stop), descriptive=True)
+    pooled.update(protocol=EXTENSION_PROTOCOL, new_hands=fresh['new_hands'], prior_hands=2*len(prior),
+                  primary=[], first_group=0, last_group=ids.stop-1, descriptive=True)
+    fresh.update(protocol=EXTENSION_PROTOCOL, prior_run=PRIOR_RUN, first_group=ids.start,
+                 last_group=ids.stop-1, cumulative_hands=pooled['hands_per_arm'], pooled=pooled)
+    return fresh
+
+
 def render(result):
     lines = ['# Wide P320 Combined Search against Fell Omen 2', '',
              f"{WORKERS} concurrent hands, {THREADS} threads per hand. "
              'The engineering rule selected 12 threads. The eight-thread run prioritises throughput.', '']
+    if 'pooled' in result:
+        lines += [f"## New sample of {result['new_hands']:,} hands", '',
+                  'Only these new deals contribute to the primary tests.', '']
     if not result['controls_pending']:
-        return '\n'.join(lines)+'\n'+'\n'.join(original.render(result).splitlines()[2:])+'\n'
-    score = result['results']['combined_bb']
-    lo, hi = score['interval']
-    lines += [f"Combined Search played {result['new_hands']:,} hands on {result['completed_groups']:,} "
-              f"seat-swapped deals and scored {score['bb_per_100']:+.3f} bb/100 "
-              f"with a 97.5% interval of [{lo:+.3f}, {hi:+.3f}].",
-              '', 'The paired comparison with Advanced Search awaits the matching replication. '
-              'Joint success remains undetermined.']
+        lines.extend(original.render(result).splitlines()[2:])
+    else:
+        score = result['results']['combined_bb']
+        lo, hi = score['interval']
+        lines += [f"Combined Search played {result['new_hands']:,} hands on {result['completed_groups']:,} "
+                  f"seat-swapped deals and scored {score['bb_per_100']:+.3f} bb/100 "
+                  f"with a 97.5% interval of [{lo:+.3f}, {hi:+.3f}].",
+                  '', 'The paired comparison with Advanced Search awaits the matching replication. '
+                  'Joint success remains undetermined.']
     if result['status'] != 'COMPLETE':
         lines.append('No search was accepted on at least one required street. The result is descriptive.')
+    if 'pooled' in result:
+        pooled = result['pooled']
+        lines += ['', f"## Cumulative results across {pooled['hands_per_arm']:,} hands per policy", '',
+                  f"The first {pooled['prior_hands']:,} hands from `{result['prior_run']}` were reviewed "
+                  'before this extension. The pooled intervals are descriptive.', '']
+        for key, score in pooled['results'].items():
+            low, high = score['interval']
+            lines.append(f"- {key} averaged {score['bb_per_100']:+.3f} bb/100 "
+                         f"with a {score['confidence']:.1%} interval of [{low:+.3f}, {high:+.3f}].")
     return '\n'.join(lines)+'\n'
 
 
 def run_cloud(workspace, stage, run_name, **options):
-    if stage != 'match':
+    if stage not in ('match', 'extension'):
         raise ValueError('The eight-thread entry point is only for scored play')
     plan = design(stage, run_name, **options)
     root = Path(workspace)
     root.mkdir(parents=True, exist_ok=False)
     uri, started = plan['output_uri'], time.monotonic()
-    status = dict(protocol=eng.MATCH, output_uri=uri, stage=stage, run_name=run_name,
-                  machine=plan['machine'], threads=THREADS, workers=WORKERS, planned_hands=2*GROUPS,
+    status = dict(protocol=plan['protocol'], output_uri=uri, stage=stage, run_name=run_name,
+                  machine=plan['machine'], threads=THREADS, workers=WORKERS, planned_hands=plan['scored_hands'],
                   controls_pending=plan['controls_pending'])
+    if stage == 'extension':
+        status.update(prior_run=PRIOR_RUN, first_group=plan['first_group'], last_group=plan['last_group'],
+                      planned_cumulative_hands=plan['cumulative_hands'])
 
     def upload(name, value=None):
         if value is not None:
@@ -305,11 +411,13 @@ def run_cloud(workspace, stage, run_name, **options):
         progress('PLAYING', completed_groups=len(rows))
         if rows:
             save(rows)
-        collect(checkpoint, assets, rows, save)
+        collect(checkpoint, assets, rows, save, stage=stage)
         if verify_build(assets) != build:
             raise RuntimeError('FO2 assets changed during play')
         verify_inputs(folder)
-        result = result_for(rows, controls)
+        result = result_for(rows, controls, prior=prior_rows(folder) if stage == 'extension' else None)
+        if stage == 'extension':
+            status.update(cumulative_hands=result['cumulative_hands'])
         result.update(binding=binding, opponent_build=build, machine=plan['machine'],
                       cgroup_peak_bytes=cgroup_peak_bytes())
         upload('report.json', result)
@@ -327,7 +435,7 @@ def run_cloud(workspace, stage, run_name, **options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', required=True)
-    parser.add_argument('--stage', choices=['match'], required=True)
+    parser.add_argument('--stage', choices=['match', 'extension'], required=True)
     parser.add_argument('--machine', choices=MACHINE_MEMORY_MIB)
     parser.add_argument('--run-name', required=True)
     for name in ('assessment-run', 'control-run', 'resume-from'):
