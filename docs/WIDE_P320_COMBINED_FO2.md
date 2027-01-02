@@ -1,7 +1,7 @@
 # Wide P320 Combined Search against Fell Omen 2
 
-The engineering assessment and the first 4,000 hands are complete. Use the
-[8,000-hand extension](#3-extension-to-12000-hands) for the next sample.
+The first two samples completed 12,000 hands. Use the
+[extension to 20,000 hands](#4-extension-to-20000-hands) for the next sample.
 The original Combined agent uses the frozen Wide P320 strategy on preflop
 and flop. It runs independently of Range/DCFR training.
 
@@ -178,15 +178,15 @@ python3 tools/launch_wide_p320_combined_fo2.py \
 
 ## 3. Extension to 12,000 hands
 
-The `extension` stage adds **8,000 hands** against Fell Omen 2 to
-`hulhe-p320-combined-fo2-20261230-132254`. Run once from the repository root.
-Omit `--execute` for an offline preview.
+The `extension` stage completed as `hulhe-p320-combined-fo2-plus8k-20261231-122533`.
+The command below previews that design for reference. Repeating it with a
+new timestamp would reuse the same hands.
 
 ```bash
 RUN="hulhe-p320-combined-fo2-plus8k-$(date -u +%Y%m%d-%H%M%S)"
 python3 tools/launch_wide_p320_combined_fo2.py \
   --stage extension --run-name "$RUN" \
-  --output "outputs/cloud-$RUN" --execute
+  --output "outputs/cloud-$RUN"
 ```
 
 The launcher and VM verify the original completion record, report and compressed
@@ -216,6 +216,50 @@ fresh `RUN` with the same prefix, and add `--resume-from "$PREVIOUS"` to the
 extension command. Keep any control selection unchanged. The recovery journal
 contains only completed new pairs. Changing the timestamp alone repeats the
 same sample.
+
+## 4. Extension to 20,000 hands
+
+Run once from the repository root. Omit `--execute` for an offline preview.
+
+```bash
+RUN="hulhe-p320-combined-fo2-to20k-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_combined_fo2.py \
+  --stage to20k --run-name "$RUN" \
+  --output "outputs/cloud-$RUN" --execute
+```
+
+| Sample | Deal IDs, inclusive | Hands | Cumulative hands |
+|---|---:|---:|---:|
+| Initial match | 0–1,999 | 4,000 | 4,000 |
+| First extension | 2,000–5,999 | 8,000 | 12,000 |
+| New extension | 6,000–9,999 | 8,000 | 20,000 |
+
+The launcher and worker check both archived completion records, reports
+and compressed deal journals. They reproduce the separate scores and
+standard errors and the pooled 12,000-hand result before starting play.
+The frozen Wide P320 policy, FO2 build, seed `12133202`, solver and
+60-second decision allowance remain unchanged. Only the final 4,000 deals
+are played, once per seat. No model fitting or new control matches occur.
+
+One `c4-highcpu-48` runs six concurrent matches with eight threads per
+decision in `us-central1`. Results go to the verified regional bucket in
+`europe-west1`. The previous 8,000 hands took 30.5 hours after startup.
+Allow roughly 30–32 hours plus queueing and provisioning. Play continues
+until all scheduled pairs finish, regardless of elapsed time or winnings.
+
+Download `report.json` for the analysis. The top level reports the fresh
+8,000 hands. The two primary outcomes retain 97.5% intervals across fresh
+deal means. The paired difference requires the matching Advanced Search
+replication. Supply `--control-run "$CONTROL"` at launch or use the deferred
+comparison command in section 2 with the new run name. Without that
+replication the FO2 score is still available. The `pooled` section uses all
+10,000 deal means exactly once and is descriptive because the previous
+results informed the extension.
+
+To recover an interrupted job, use a fresh `to20k` run name and append
+`--resume-from "$PREVIOUS"` with the interrupted `to20k` job name. Keep the
+same control selection. The launcher automatically includes the two completed
+samples as historical inputs. A new timestamp alone repeats this stage.
 
 ## Implementation and verification
 

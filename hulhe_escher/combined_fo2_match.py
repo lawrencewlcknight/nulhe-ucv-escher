@@ -5,7 +5,7 @@ Range/DCFR preparation unchanged. Only the match allocation and reporting differ
 """
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import gzip
 import json
 import math
@@ -39,22 +39,50 @@ EXTRA_GROUPS = 4000
 PRIOR_RUN = 'hulhe-p320-combined-fo2-20261230-132254'
 PRIOR_STATUS_SHA256 = 'f67d1d8e6bebc24994d10ff36495a5b0857a65c92584113714002e25361e1199'
 EXTENSION_PROTOCOL = 'wide_p320_combined_fo2_plus8k_v1'
+EXTENSION_RUN = 'hulhe-p320-combined-fo2-plus8k-20261231-122533'
+EXTENSION_STATUS_SHA256 = 'db65223e4b8cd3a8f631473a10761c497bfb50077cfa0581120030048443e763'
+EXTENSIONS = {'extension': EXTENSION_PROTOCOL, 'to20k': 'wide_p320_combined_fo2_to20k_v1'}
 EXTENSION_MACHINE = 'c4-highcpu-48'
 MACHINE_MEMORY_MIB = {eng.MACHINE: 180000, 'c4-highcpu-48': 90000}
-PREFIX = dict(original.PREFIX, extension='hulhe-p320-combined-fo2-plus8k-')
+PREFIX = dict(original.PREFIX, extension='hulhe-p320-combined-fo2-plus8k-',
+              to20k='hulhe-p320-combined-fo2-to20k-')
+
+
+def match_stage(run):
+    # Both extension prefixes also begin with the original match prefix.
+    return next((stage for stage in EXTENSIONS if run.startswith(PREFIX[stage])), 'match')
+
+
+@dataclass(frozen=True)
+class _Archive:
+    stage: str
+    key: str
+    run: str
+    status_sha256: str
+
+
+def _archives(stage):
+    """Completed samples in order. Each journal contains only its own fresh deals."""
+    if stage == 'match':
+        return ()
+    first = _Archive('match', 'prior', PRIOR_RUN, PRIOR_STATUS_SHA256)
+    if stage == 'extension':
+        return (first,)
+    if stage == 'to20k':
+        return (first, _Archive('extension', 'extension', EXTENSION_RUN, EXTENSION_STATUS_SHA256))
+    raise ValueError('Unknown Combined Search match stage')
 
 
 def deal_ids(stage):
     """Absolute IDs drive the deck, seat streams and solver seeds across all arms."""
     if stage == 'match':
         return range(GROUPS)
-    if stage == 'extension':
-        return range(GROUPS, GROUPS + EXTRA_GROUPS)
-    raise ValueError('Expected match or extension')
+    start = deal_ids(_archives(stage)[-1].stage).stop
+    return range(start, start + EXTRA_GROUPS)
 
 
 def design(stage, run_name, assessment_run=None, control_run=None, resume_from=None, machine=None):
-    if stage == 'extension':
+    if stage in EXTENSIONS:
         if machine not in (None, EXTENSION_MACHINE):
             raise ValueError('The extension must use the original c4-highcpu-48 machine')
         machine = EXTENSION_MACHINE
@@ -67,8 +95,8 @@ def design(stage, run_name, assessment_run=None, control_run=None, resume_from=N
         return dict(original.design(stage, run_name, assessment_run, control_run, resume_from),
                     machine=machine)
     ids = deal_ids(stage)
-    if stage == 'match' and run_name.startswith(PREFIX['extension']):
-        raise ValueError('Use the extension stage for the additional 8,000 hands')
+    if stage != match_stage(run_name) or (resume_from and stage != match_stage(resume_from)):
+        raise ValueError('Run name and recovery journal must belong to the requested stage')
     assessment_run = ASSESSMENT if assessment_run is None else assessment_run
     if assessment_run != ASSESSMENT:
         raise ValueError('The eight-thread match is bound to '+ASSESSMENT)
@@ -81,11 +109,13 @@ def design(stage, run_name, assessment_run=None, control_run=None, resume_from=N
         # Use the original complete four-hand journal checks whenever available.
         paired = original.design('match', run_name, assessment_run, control_run)
         refs.update(paired['references'])
-    if stage == 'extension':
-        prior = original._run(PRIOR_RUN, PREFIX['match'])
-        refs.update({'prior_status.json': prior+'/cloud_status.json',
-                     'prior_report.json': prior+'/report.json',
-                     'prior.json.gz': prior+'/progress.json.gz'})
+    history = _archives(stage)
+    for archive in history:
+        prior = original._run(archive.run, PREFIX[archive.stage])
+        key = archive.key
+        refs.update({key+'_status.json': prior+'/cloud_status.json',
+                     key+'_report.json': prior+'/report.json',
+                     key+'.json.gz': prior+'/progress.json.gz'})
     if resume_from is not None:
         if resume_from == run_name:
             raise ValueError('Use a new resume prefix')
@@ -102,8 +132,9 @@ def design(stage, run_name, assessment_run=None, control_run=None, resume_from=N
                 controls_pending=control_run is None, matched_hands=6*len(ids) if control_run else None,
                 primary=list(match.PRIMARY), alpha_per_primary=.025,
                 stopping='All predeclared deal IDs, no outcome or elapsed time stopping.')
-    if stage == 'extension':
-        plan.update(protocol=EXTENSION_PROTOCOL, prior_run=PRIOR_RUN, prior_status_sha256=PRIOR_STATUS_SHA256,
+    if history:
+        plan.update(protocol=EXTENSIONS[stage], prior_run=history[-1].run,
+                    prior_status_sha256=history[-1].status_sha256,
                     first_group=ids.start, last_group=ids.stop-1, cumulative_hands=2*ids.stop,
                     inference='Fresh deals only for primary tests. Pooled estimates are descriptive.')
     return plan
@@ -148,40 +179,61 @@ def _binding(plan, folder):
                    allocation=_allocation(plan, folder), search=plan['search'],
                    control_run=plan['control_run'],
                    references={k:sha256_file(folder/k) for k in plan['references'] if k!='resume.json.gz'})
-    if plan['stage'] == 'extension':
-        binding.update(first_group=plan['first_group'], last_group=plan['last_group'], prior_run=PRIOR_RUN)
+    if plan['stage'] in EXTENSIONS:
+        binding.update(first_group=plan['first_group'], last_group=plan['last_group'], prior_run=plan['prior_run'])
     return binding
 
 
-def prior_rows(folder):
-    """Reconcile the original signed-off result with both legs of every archived deal."""
-    if sha256_file(folder/'prior_status.json') != PRIOR_STATUS_SHA256:
-        raise ValueError('Unexpected original Combined Search completion record')
-    status = _json(folder/'prior_status.json')
-    plan = design('match', PRIOR_RUN, machine=EXTENSION_MACHINE)
+def _archived_sample(folder, archive, prior):
+    """Verify a frozen stage, including any cumulative score it published."""
+    stage, key, run = archive.stage, archive.key, archive.run
+    status_path = folder/(key+'_status.json')
+    report_path = folder/(key+'_report.json')
+    journal = folder/(key+'.json.gz')
+    if sha256_file(status_path) != archive.status_sha256:
+        raise ValueError(f'Unexpected original Combined Search completion record for {run}')
+    status = _json(status_path)
+    plan = design(stage, run, machine=EXTENSION_MACHINE)
     if (status['status'] != 'COMPLETE' or status['result_status'] != 'COMPLETE'
-            or status['run_name'] != PRIOR_RUN or status['output_uri'] != plan['output_uri']
+            or status['run_name'] != run or status['output_uri'] != plan['output_uri']
             or not status['opponent_preserved'] or not status['source_preserved']
-            or status['completed_groups'] != GROUPS or status['machine'] != EXTENSION_MACHINE
-            or status['report_sha256'] != sha256_file(folder/'prior_report.json')
-            or status['journal_sha256'] != sha256_file(folder/'prior.json.gz')):
-        raise ValueError('Incomplete or inconsistent original Combined Search artifacts')
-    report = _json(folder/'prior_report.json')
-    with gzip.open(folder/'prior.json.gz', 'rt') as stream:
+            or status['completed_groups'] != plan['groups'] or status['machine'] != EXTENSION_MACHINE
+            or status['report_sha256'] != sha256_file(report_path)
+            or status['journal_sha256'] != sha256_file(journal)):
+        raise ValueError(f'Incomplete or inconsistent original Combined Search artifacts for {run}')
+    report = _json(report_path)
+    with gzip.open(journal, 'rt') as stream:
         saved = json.load(stream)
     expected = _binding(plan, folder)
-    if (saved['run_name'] != PRIOR_RUN or saved['binding'] != expected
+    if (saved['run_name'] != run or saved['binding'] != expected
             or report['binding'] != expected or report['status'] != 'COMPLETE'
-            or report['completed_groups'] != GROUPS or report['new_hands'] != 2*GROUPS):
+            or report['completed_groups'] != plan['groups'] or report['new_hands'] != plan['scored_hands']):
         raise ValueError('Original Combined Search settings do not match the archived run')
     verify_opponent(_json(folder/'opponent.json')['opponent_build'], report['opponent_build'])
     rows = saved['rows']
-    score = result_for(rows, None)['results']['combined_bb']
-    recorded = report['results']['combined_bb']
-    if any(not math.isclose(score[key], recorded[key], abs_tol=1e-10)
-           for key in ('bb_per_100', 'standard_error_bb100')):
-        raise ValueError('Original Combined Search returns disagree with the published result')
+    recomputed = result_for(rows, None, stage=stage, prior=prior)
+    samples = [(recomputed, report)]
+    if stage in EXTENSIONS:
+        if (report['cumulative_hands'] != plan['cumulative_hands']
+                or report['pooled']['hands_per_arm'] != plan['cumulative_hands']):
+            raise ValueError('Inconsistent archived cumulative hand count')
+        samples.append((recomputed['pooled'], report['pooled']))
+    for actual, archived in samples:
+        score = actual['results']['combined_bb']
+        recorded = archived['results']['combined_bb']
+        if any(not math.isclose(score[k], recorded[k], abs_tol=1e-10)
+               for k in ('bb_per_100', 'standard_error_bb100')):
+            raise ValueError('Original Combined Search returns disagree with the published result')
     return rows
+
+
+def prior_rows(folder, stage='extension'):
+    """Read each historical deal once, never a pooled score as a new sample."""
+    prior = None
+    for archive in _archives(stage):
+        rows = _archived_sample(folder, archive, prior)
+        prior = rows if prior is None else prior + rows
+    return prior
 
 
 def validate_references(plan, folder):
@@ -196,8 +248,7 @@ def validate_references(plan, folder):
         paired = original.design('match', plan['run_name'], plan['assessment_run'], plan['control_run'])
         _, controls, _ = original.validate_references(paired, folder)
         verify_opponent(build, controls.opponent_build)
-    if plan['stage'] == 'extension':
-        prior_rows(folder)
+    prior_rows(folder, plan['stage'])
     rows = []
     if plan['resume_from']:
         with gzip.open(folder/'resume.json.gz','rt') as stream:
@@ -316,17 +367,26 @@ def _summarize(rows, controls, ids, *, descriptive=False):
                 unit='bb/100 (100 chips per big blind)', controls_pending=controls is None, joint_success=joint)
 
 
-def result_for(rows, controls, *, prior=None):
+def result_for(rows, controls, *, prior=None, stage=None):
+    # Keep the original 4k and 12k callers compatible. Further stages must be explicit.
+    if stage is None:
+        stage = 'match' if prior is None else 'extension'
+    ids = deal_ids(stage)
+    if stage == 'match':
+        if prior is not None:
+            raise ValueError('The initial match has no previous deals')
+        return _summarize(rows, controls, ids)
     if prior is None:
-        return _summarize(rows, controls, deal_ids('match'))
-    ids = deal_ids('extension')
-    validate_sample(prior, complete=True)
+        raise ValueError('An extension requires all preceding deals')
+    validate_sample(prior, ids=range(ids.start), complete=True)
     fresh = _summarize(rows, controls, ids)
     # Pool raw duplicate-pair means so each independent deal contributes exactly once.
     pooled = _summarize(prior + rows, controls, range(ids.stop), descriptive=True)
-    pooled.update(protocol=EXTENSION_PROTOCOL, new_hands=fresh['new_hands'], prior_hands=2*len(prior),
+    protocol = EXTENSIONS[stage]
+    runs = [archive.run for archive in _archives(stage)]
+    pooled.update(protocol=protocol, new_hands=fresh['new_hands'], prior_hands=2*len(prior),
                   primary=[], first_group=0, last_group=ids.stop-1, descriptive=True)
-    fresh.update(protocol=EXTENSION_PROTOCOL, prior_run=PRIOR_RUN, first_group=ids.start,
+    fresh.update(protocol=protocol, prior_run=runs[-1], prior_runs=runs, first_group=ids.start,
                  last_group=ids.stop-1, cumulative_hands=pooled['hands_per_arm'], pooled=pooled)
     return fresh
 
@@ -352,8 +412,9 @@ def render(result):
         lines.append('No search was accepted on at least one required street. The result is descriptive.')
     if 'pooled' in result:
         pooled = result['pooled']
+        prior_runs = ', '.join(f"`{run}`" for run in result.get('prior_runs', [result['prior_run']]))
         lines += ['', f"## Cumulative results across {pooled['hands_per_arm']:,} hands per policy", '',
-                  f"The first {pooled['prior_hands']:,} hands from `{result['prior_run']}` were reviewed "
+                  f"The first {pooled['prior_hands']:,} hands from {prior_runs} were reviewed "
                   'before this extension. The pooled intervals are descriptive.', '']
         for key, score in pooled['results'].items():
             low, high = score['interval']
@@ -363,7 +424,7 @@ def render(result):
 
 
 def run_cloud(workspace, stage, run_name, **options):
-    if stage not in ('match', 'extension'):
+    if stage not in ('match', *EXTENSIONS):
         raise ValueError('The eight-thread entry point is only for scored play')
     plan = design(stage, run_name, **options)
     root = Path(workspace)
@@ -372,8 +433,8 @@ def run_cloud(workspace, stage, run_name, **options):
     status = dict(protocol=plan['protocol'], output_uri=uri, stage=stage, run_name=run_name,
                   machine=plan['machine'], threads=THREADS, workers=WORKERS, planned_hands=plan['scored_hands'],
                   controls_pending=plan['controls_pending'])
-    if stage == 'extension':
-        status.update(prior_run=PRIOR_RUN, first_group=plan['first_group'], last_group=plan['last_group'],
+    if stage in EXTENSIONS:
+        status.update(prior_run=plan['prior_run'], first_group=plan['first_group'], last_group=plan['last_group'],
                       planned_cumulative_hands=plan['cumulative_hands'])
 
     def upload(name, value=None):
@@ -415,8 +476,8 @@ def run_cloud(workspace, stage, run_name, **options):
         if verify_build(assets) != build:
             raise RuntimeError('FO2 assets changed during play')
         verify_inputs(folder)
-        result = result_for(rows, controls, prior=prior_rows(folder) if stage == 'extension' else None)
-        if stage == 'extension':
+        result = result_for(rows, controls, stage=stage, prior=prior_rows(folder, stage))
+        if stage in EXTENSIONS:
             status.update(cumulative_hands=result['cumulative_hands'])
         result.update(binding=binding, opponent_build=build, machine=plan['machine'],
                       cgroup_peak_bytes=cgroup_peak_bytes())
@@ -435,7 +496,7 @@ def run_cloud(workspace, stage, run_name, **options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', required=True)
-    parser.add_argument('--stage', choices=['match', 'extension'], required=True)
+    parser.add_argument('--stage', choices=['match', *EXTENSIONS], required=True)
     parser.add_argument('--machine', choices=MACHINE_MEMORY_MIB)
     parser.add_argument('--run-name', required=True)
     for name in ('assessment-run', 'control-run', 'resume-from'):

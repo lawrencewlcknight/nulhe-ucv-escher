@@ -16,16 +16,12 @@ from hulhe_escher.checkpointing import sha256_file
 from hulhe_escher.train import write_json
 
 
-def match_stage(run):
-    return 'extension' if run.startswith(study.PREFIX['extension']) else 'match'
-
-
 def compare(match_run, control_run, folder):
     """Require the complete, unchanged candidate journal and the prespecified controls."""
     if not control_run:
         raise ValueError('A completed Advanced Search replication is required')
     status = json.loads((folder/'combined_status.json').read_text())
-    stage = match_stage(match_run)
+    stage = study.match_stage(match_run)
     candidate = study.design(stage, match_run, machine=status['machine'])
     paired = study.design(stage, match_run, control_run=control_run, machine=status['machine'])
     journal = folder/'progress.json.gz'
@@ -47,8 +43,8 @@ def compare(match_run, control_run, folder):
             or report['binding'] != expected or not report['controls_pending']):
         raise ValueError('Incompatible Combined Search report')
     verify_opponent(controls.opponent_build, report['opponent_build'])
-    prior = study.prior_rows(folder) if stage == 'extension' else None
-    result = study.result_for(data['rows'], controls, prior=prior)
+    prior = study.prior_rows(folder, stage)
+    result = study.result_for(data['rows'], controls, stage=stage, prior=prior)
     samples = [(report, result)]
     if prior is not None:
         samples.append((report['pooled'], result['pooled']))
@@ -69,7 +65,7 @@ def main():
     parser.add_argument('--control-run', required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    plan = study.design(match_stage(args.match_run), args.match_run, control_run=args.control_run)
+    plan = study.design(study.match_stage(args.match_run), args.match_run, control_run=args.control_run)
     files = dict(plan['references'])
     for target, source in (('combined_status.json', 'cloud_status.json'),
                            ('combined_report.json', 'report.json'),

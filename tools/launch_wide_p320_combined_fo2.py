@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the Wide P320 assessment, original FO2 match or 8,000-hand extension."""
+"""Prepare the Wide P320 assessment or FO2 evaluations through 20,000 hands."""
 import argparse
 import hashlib
 import json
@@ -130,9 +130,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--stage', choices=PREFIX,
-                        help='Use extension to add 8,000 fresh hands to the original 4,000.')
+                        help='Use to20k for 12,000 to 20,000 hands. The earlier extension covers 4,000 to 12,000.')
     parser.add_argument('--machine', choices=MACHINE_MEMORY_MIB,
-                        help='The extension uses c4-highcpu-48. Other stages default to c4-standard-48.')
+                        help='Both extensions use c4-highcpu-48. Other stages default to c4-standard-48.')
     parser.add_argument('--control-run', help='Optional completed Advanced Search replication for paired results')
     for key in ('run-name','assessment-run','resume-from'):
         parser.add_argument('--'+key)
