@@ -305,10 +305,15 @@ def test_matched_candidate_plays_both_seats_and_enforces_arm_boundary():
 
     agents = [model(), model(np.ones((16, 2, 3)))]
     for arm, p in zip(match.ARMS, agents):
-        row = match.candidate_group(game, Flat(), Fold(), 8, arm, 10,
-                                    tree=tree, profile=a, predictor=p)
-        assert row["legs"] == [-.5, .5] and row["preflop"] == 1
-        assert row["seed"] == match.REPLICATION_SEED and row["updated_ranges"] == 0
+        for group_id in (10, 2000, 5999):
+            row = match.candidate_group(game, Flat(), Fold(), 8, arm, group_id,
+                                        tree=tree, profile=a, predictor=p)
+            assert row["group_id"] == group_id
+            assert row["legs"] == [-.5, .5] and row["preflop"] == 1
+            assert row["seed"] == match.REPLICATION_SEED and row["updated_ranges"] == 0
+        with pytest.raises(ValueError, match="registered sample"):
+            match.candidate_group(game, Flat(), Fold(), 8, arm, 6000,
+                                  tree=tree, profile=a, predictor=p)
     with pytest.raises(ValueError):
         match.candidate_group(game, Flat(), Fold(), 8, "general", 0,
                               tree=tree, profile=a, predictor=agents[-1])

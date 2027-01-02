@@ -470,6 +470,9 @@ prepares the general agent and FO2 specialist once, keeping Wide P320 frozen.
 After reviewing the calibration results, submit both evaluations together.
 Each agent uses one `c4-highcpu-48` to play the same 2,000 deals in both
 seats against Fell Omen 2. Shared preparation stays on `c4-standard-48`.
+The [8,000-hand extensions](docs/WIDE_P320_RANGE_V2_FO2.md#extend-both-agents-to-12000-hands)
+reuse the frozen agents and add 4,000 matched deals per agent. The comparison
+reports the fresh sample separately from the full 12,000 hands per agent.
 
 The [Wide P320 Combined Search match](docs/WIDE_P320_COMBINED_FO2.md)
 plays 4,000 hands against FO2 with six concurrent hands and eight threads

@@ -1,4 +1,5 @@
 """Offline integration tests for preparing and scoring Wide P320 Range v2."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -80,20 +81,24 @@ def test_separate_agent_requires_correct_preparation():
             cloud.plan_for(arm, run(arm), run("prepare"), run(arm))
 
 
-@pytest.mark.parametrize("stamp", [None, "20261231-140000"])
-def test_prepare_default_then_concurrent_submission(tmp_path, monkeypatch, stamp):
+@pytest.mark.parametrize("stamp,plus8k", [(None, False), ("20261231-140000", False), ("20270102-160000", True)])
+def test_prepare_default_then_concurrent_submission(tmp_path, monkeypatch, stamp, plus8k):
     first = tmp_path/"first"
-    launcher.main(["--run-name", run("prepare"), "--output", str(first)])
+    prep_run = cloud.ARCHIVED_PREPARATION if plus8k else run("prepare")
+    launcher.main(["--run-name", prep_run, "--output", str(first)])
     plan = launcher.validate_prepared(first)
     assert plan["arms"] == [] and plan["scored_hands"] == 0
     folder = tmp_path/"pair"
     extra = ["--evaluation-stamp", stamp] if stamp else []
-    launcher.main(["--stage", "evaluate", "--prepare-run", run("prepare"), "--output", str(folder), *extra])
+    if plus8k:
+        extra.append("--plus8k")
+    launcher.main(["--stage", "evaluate", "--prepare-run", prep_run, "--output", str(folder), *extra])
     jobs = launcher.prepared_jobs(folder)
-    assert [p["job_name"] for _, p in jobs] == [cloud.PREFIX[arm]+(stamp or "test") for arm in match.ARMS]
+    suffix = ("plus8k-" if plus8k else "")+(stamp or "test")
+    assert [p["job_name"] for _, p in jobs] == [cloud.PREFIX[arm]+suffix for arm in match.ARMS]
     for _, p in jobs:
         assert p["machine"] == "c4-highcpu-48" and p["memory_mib"] == 90000
-        assert p["prepare_run"] == run("prepare") and p["scored_hands"] == 4000
+        assert p["prepare_run"] == prep_run and p["scored_hands"] == (8000 if plus8k else 4000)
         assert p["seed"] == plan["seed"] == 12133202
         assert p["references"]["models.json"] == plan["uri"]+"/models.json"
         assert p["references"]["preparation-status.json"] == plan["uri"]+"/cloud_status.json"
@@ -136,11 +141,41 @@ def test_replacement_names_keep_preparation_and_reject_original_timestamp():
         assert not plan["resume_from"] and plan["groups_per_arm"] == 2000
 
 
+def test_extension_pair_uses_frozen_models_and_new_ids(tmp_path):
+    prep_run, stamp = cloud.ARCHIVED_PREPARATION, "20270102-011234"
+    output = tmp_path/"extension"
+    launcher.main(["--stage", "evaluate", "--plus8k", "--prepare-run", prep_run,
+                   "--evaluation-stamp", stamp, "--output", str(output)])
+    jobs = launcher.prepared_jobs(output)
+    assert [p["stage"] for _,p in jobs] == list(match.ARMS)
+    for directory, plan in jobs:
+        arm = plan["stage"]
+        assert plan["job_name"] == f"hulhe-p320-range-{arm}-plus8k-{stamp}"
+        assert plan["prepare_run"] == prep_run and plan["protocol"] == match.EXTENSION_PROTOCOL
+        assert plan["groups_per_arm"] == 4000 and plan["first_group"] == 2000
+        assert plan["scored_hands"] == 8000 and plan["cumulative_hands_per_arm"] == 12000
+        assert plan["seed"] == 12133202 and plan["workers"] == 6 and plan["threads"] == 8
+        assert plan["machine"] == "c4-highcpu-48" and plan["memory_mib"] == 90000
+        assert "--plus8k" in (directory/"batch.sh").read_text()
+        assert "maxRunDuration" not in json.loads((directory/"job.json").read_text())["taskGroups"][0]["taskSpec"]
+        for name, run_name in match.PRIOR_RUNS.items():
+            assert plan["references"][f"prior-{name}.json"] == f"{match.DEFAULT_BUCKET}/{run_name}/{name}-deals.json"
+        with pytest.raises(ValueError, match="plus8k"):
+            cloud.plan_for(arm, plan["run_name"], prep_run)
+        with pytest.raises(ValueError, match="original frozen"):
+            cloud.plan_for(arm, plan["run_name"], run("prepare"), plus8k=True)
+        with pytest.raises(ValueError, match="plus8k"):
+            cloud.plan_for(arm, plan["run_name"], prep_run, match.PRIOR_RUNS[arm], plus8k=True)
+    with pytest.raises(ValueError, match="evaluation-stamp"):
+        launcher.evaluation_options(prep_run, plus8k=True)
+
+
 def test_original_preparation_requires_pinned_manifest_and_unchanged_solver(tmp_path, monkeypatch):
     monkeypatch.setattr(match, "design", lambda inputs: {"machine": "c4-standard-48"})
     plan = cloud.plan_for("general", run("general"), cloud.ARCHIVED_PREPARATION)
     expected = dict(cloud.binding(plan, None), stage="prepare")
-    expected["implementation"] = {**plan["implementation"], "range_v2_cloud.py": cloud.ARCHIVED_DRIVER_SHA256}
+    expected["implementation"] = {**plan["implementation"], "range_v2_cloud.py": cloud.ARCHIVED_DRIVER_SHA256,
+                                  "range_v2_fo2.py": cloud.ARCHIVED_MATCH_SHA256}
     models = tmp_path/"models.json"
     models.write_text(json.dumps(dict(status="FROZEN", run=cloud.ARCHIVED_PREPARATION, binding=expected,
                                       files={name:"a"*64 for name in prep.MODELS})))
@@ -284,7 +319,46 @@ def test_production_size_summary_pairing_and_model_identity(tmp_path):
         compare(tmp_path/"general", tmp_path/"specialist")
 
 
-def test_shared_preparation_and_separate_jobs_with_fake_storage(tmp_path, monkeypatch):
+def test_extension_pairs_absolute_ids_and_recomputes_pooled_intervals(tmp_path, monkeypatch):
+    original = dict(protocol=match.PROTOCOL, threads=8, groups=2000, seed=match.REPLICATION_SEED)
+    prior = {arm: match.compact(arm, [row(arm, i) for i in range(2000)], original) for arm in match.ARMS}
+    monkeypatch.setattr(match, "PRIOR_SHA256", {arm:hashlib.sha256(
+        (json.dumps(data, indent=2)+"\n").encode()).hexdigest() for arm,data in prior.items()})
+    binding = match.extension_binding(original)
+    agents = []
+    for arm in match.ARMS:
+        rows = [row(arm, i) for i in reversed(range(2000, 6000))]
+        if arm == "specialist":
+            for r in rows:
+                r["legs"][1] -= 3
+        data = match.compact(arm, rows, binding, prior=prior[arm])
+        agents.append(data)
+        assert data["report"]["hands"] == 8000 and data["report"]["pooled"]["hands"] == 12000
+        assert data["deals"][0][0] == 2000 and data["deals"][-1][0] == 5999
+        (tmp_path/arm).write_text(json.dumps(data))
+    result = compare(tmp_path/"general", tmp_path/"specialist")
+    assert result["independent_deals"] == 4000 and result["pooled"]["independent_deals"] == 6000
+    assert result["results"]["specialist_minus_general"]["bb_per_100"] == -100
+    pooled = result["pooled"]["results"]["specialist_minus_general"]
+    expected = match.estimate([.5]*2000 + [-1.]*4000)
+    assert pooled["conclusion"] == "descriptive" and pooled["interval"] == expected["interval"]
+    assert pooled["bb_per_100"] == -50
+    assert data["report"]["pooled"]["result"] == result["pooled"]["results"]["specialist"]
+    with pytest.raises(ValueError, match="both Combined"):
+        compare(tmp_path/"general", tmp_path/"specialist", tmp_path/"unused")
+    with pytest.raises(ValueError, match="exact registered"):
+        match.compact(arm, rows[:-1]+[row(arm, 1999)], binding, prior=prior[arm])
+    with pytest.raises(ValueError, match="Calibration changed"):
+        match.compact(arm, [dict(r, calibrated=False) for r in rows], binding, prior=prior[arm])
+    with pytest.raises(ValueError, match="settings"):
+        match.prior_rows(prior[arm], arm, dict(binding, models={"different":True}))
+    data["prior"]["deals"][0][1] += 1
+    with pytest.raises(ValueError, match="original Range"):
+        match.compare_files(*agents)
+
+
+@pytest.fixture
+def scored_jobs(tmp_path, monkeypatch):
     # Exercise the complete Batch entry points. Replace only costly dependencies.
     store = memory_store(monkeypatch)
     monkeypatch.setattr(match, "design", lambda inputs: {"workers":6})
@@ -317,7 +391,7 @@ def test_shared_preparation_and_separate_jobs_with_fake_storage(tmp_path, monkey
         for i in ids:
             yield i, row(arm,i), []
     monkeypatch.setattr(journal,"parallel",play)
-    for stage in cloud.PREFIX:
+    for stage in ("prepare", *match.ARMS):
         parent = run("prepare") if stage in match.ARMS else None
         plan = cloud.plan_for(stage, run(stage), parent)
         for f, uri in plan["references"].items():
@@ -336,8 +410,63 @@ def test_shared_preparation_and_separate_jobs_with_fake_storage(tmp_path, monkey
             assert "same policy" in cloud.render(dict(result, adjustment_applied=False))
         if stage in match.ARMS:
             assert fits == ["prepare"] and result["binding"]["preparation"] == run("prepare")
+    return store, fits
+
+
+def test_shared_preparation_and_separate_jobs_with_fake_storage(tmp_path, scored_jobs):
+    store, fits = scored_jobs
+    assert fits == ["prepare"]
     paired = compare(tmp_path/"general/general-deals.json", tmp_path/"specialist/specialist-deals.json")
+    plan = cloud.plan_for("both", run("both"))
+    for name in plan["references"]:
+        store[plan["uri"]+"/inputs/"+name] = b"{}"
+    result = cloud.run_cloud(tmp_path/"both", "both", run("both"))
+    assert result["status"] == "COMPLETE" and result["scored_hands"] == 12
     assert result["results"] == paired["results"]
+    assert fits == ["prepare", "both"]
+
+
+def test_extend_both_jobs_with_recovery_and_no_refit(tmp_path, monkeypatch, scored_jobs):
+    store, fits = scored_jobs
+    monkeypatch.setattr(match, "design", lambda inputs: {"match":{"projected_hours_per_arm":15}})
+    monkeypatch.setattr(match, "EXTRA_GROUPS", 6)
+    monkeypatch.setattr(match, "PRIOR_RUNS", {arm:run(arm) for arm in match.ARMS})
+    monkeypatch.setattr(match, "PRIOR_SHA256", {arm:sha256_file(tmp_path/arm/(arm+"-deals.json"))
+                                              for arm in match.ARMS})
+    monkeypatch.setattr(cloud, "ARCHIVED_PREPARATION", run("prepare"))
+    monkeypatch.setattr(cloud, "ARCHIVED_MODELS_SHA256", sha256_file(tmp_path/"prepare/models.json"))
+    monkeypatch.setattr(cloud, "ARCHIVED_DRIVER_SHA256", sha256_file(Path(cloud.__file__)))
+    monkeypatch.setattr(cloud, "ARCHIVED_MATCH_SHA256", sha256_file(Path(match.__file__)))
+    scheduled = []
+    def play(arm, phase, root, assets, checkpoint, ids):
+        scheduled.append((arm, ids))
+        assert (root/(arm+".npz")).exists()
+        if len(scheduled) == 1:
+            yield 4, row(arm, 4), []
+            raise RuntimeError("interrupt")
+        for i in ids:
+            yield i, row(arm, i), []
+    monkeypatch.setattr(journal, "parallel", play)
+    def start(arm, name, resume=None):
+        opts = dict(stage=arm, run_name=name, prepare_run=run("prepare"), resume_from=resume, plus8k=True)
+        plan = cloud.plan_for(**opts)
+        for f, uri in plan["references"].items():
+            store[plan["uri"]+"/inputs/"+f] = store.get(uri, b"{}")
+        return cloud.run_cloud(tmp_path/name, **opts)
+    old = cloud.PREFIX["general"]+"plus8k-interrupted"
+    with pytest.raises(RuntimeError, match="interrupt"):
+        start("general", old)
+    files = []
+    for arm in match.ARMS:
+        name = cloud.PREFIX[arm]+"plus8k-final"
+        result = start(arm, name, old if arm == "general" else None)
+        files.append(tmp_path/name/(arm+"-deals.json"))
+        assert result["scored_hands"] == 12 and result["cumulative_hands_per_arm"] == 18
+        assert "18 hands" in (tmp_path/name/"summary.md").read_text()
+        assert json.loads((tmp_path/name/"design.json").read_text())["match"]["projected_hours_per_arm"] == 30
+    assert scheduled == [("general", list(range(3,9))), ("general", [3,5,6,7,8]), ("specialist", list(range(3,9)))]
+    assert fits == ["prepare"]
+    assert compare(*files)["pooled"]["hands_per_arm"] == 18
 
 
 def test_one_slot_per_cpu_without_splitting_search_teams(monkeypatch):

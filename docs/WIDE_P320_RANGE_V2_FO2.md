@@ -2,9 +2,9 @@
 
 ## Study design
 
-Each evaluation uses one `c4-highcpu-48` with six concurrent matches and eight threads per decision. Each agent plays 4,000 hands against Fell Omen 2. Batch requests 48 vCPUs and 90,000 MiB per evaluation. Shared preparation remains on `c4-standard-48` with a 180,000 MiB request. The Wide P320 checkpoint stays frozen.
+Each evaluation uses one `c4-highcpu-48` with six concurrent matches and eight threads per decision. Each agent played an initial 4,000 hands against Fell Omen 2. Batch requests 48 vCPUs and 90,000 MiB per evaluation. Shared preparation remains on `c4-standard-48` with a 180,000 MiB request. The Wide P320 checkpoint stays frozen.
 
-For the replacement evaluations using the completed December 30 preparation, [start at step 3](#3-submit-both-evaluations-concurrently).
+To add another 8,000 hands per agent, [run the extension](#extend-both-agents-to-12000-hands). Step 3 below repeats the initial 4,000 hands.
 
 The default job prepares both agents and stops for review. A separate command then submits both evaluation jobs concurrently. They share the frozen preparation, with one VM per agent. Only the specialist uses the FO2 calibration offsets.
 
@@ -43,11 +43,66 @@ The estimated search time per 4,000-hand arm is 15.0 hours, extrapolated from ei
 
 Use 2,000 duplicate deals per arm, each played in both seats against FO2 with its existing free-fold-to-check rule. Match the Combined evaluation's confirmatory stream, seed 12133202 and group IDs 0 through 1,999. Preserve the same deck and per-seat uniform streams across arms. Carry no opponent learning across hands.
 
-Report each arm's win rate and the paired specialist-minus-general difference in bb/100. When the corresponding Combined rows are available, also report general-minus-Combined. Average the two seats before calculating paired differences and 95% Student intervals across deals. The 4,000-hand comparison is exploratory. It can miss small effects.
+Report each arm's win rate and the paired specialist-minus-general difference in bb/100. When the corresponding Combined rows are available, also report each agent's paired difference from Combined Search. Average the two seats before calculating paired differences and 95% Student intervals across deals. The 4,000-hand comparison is exploratory. It can miss small effects.
 
 ## Google Batch
 
 Run each step separately from the Limit repository in zsh or bash. The commands with `--execute` submit paid jobs. To inspect bundles offline, omit that flag. To submit a prepared bundle later, use `python3 tools/launch_wide_p320_range_v2_fo2.py --output PATH --submit-prepared` with its original output directory.
+
+### Extend both agents to 12,000 hands
+
+The two jobs reuse the frozen December 30 preparation, including the specialist's existing FO2 calibration. The launcher verifies both original results from `hulhe-p320-range-general-20261231-130606` and `hulhe-p320-range-specialist-20261231-130606` before submitting either job. Neither agent trains during evaluation.
+
+Each job plays deal IDs 2,000 through 5,999 in both seats using seed 12133202. These 8,000 hands per agent match the first Combined Search extension and exclude every deal in the initial sample. The original jobs took 15.21 and 15.40 hours. Allow roughly 31 hours with both VMs running concurrently, plus queueing and provisioning. Together they request 96 vCPUs in `us-central1`. The launcher verifies regional storage in `europe-west1`.
+
+```sh
+PREP="hulhe-p320-range-prepare-20261230-125859"
+STAMP="$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_range_v2_fo2.py \
+  --stage evaluate --plus8k --prepare-run "$PREP" --evaluation-stamp "$STAMP" \
+  --output "outputs/cloud-$PREP/plus8k-$STAMP" --execute
+```
+
+Keep `STAMP` for analysis. The two job names are in `outputs/cloud-$PREP/plus8k-$STAMP/pair.json`. A fresh timestamp changes the job names only. Repeating this command will replay the same sample.
+
+After both jobs succeed, download the two compact files. Each includes its verified original scores and both seat scores for every new deal.
+
+```sh
+BASE="gs://praxis-citron-391817-fhp-escher-results/hulhe"
+DEST="outputs/hulhe-p320-range-paired-plus8k-$STAMP"
+mkdir -p "$DEST"
+for ARM in general specialist
+do
+  gcloud storage cp "$BASE/hulhe-p320-range-$ARM-plus8k-$STAMP/$ARM-deals.json" "$DEST/$ARM-deals.json"
+done
+python3 tools/compare_range_v2_fo2.py \
+  --general "$DEST/general-deals.json" --specialist "$DEST/specialist-deals.json" \
+  --output "$DEST/comparison.json"
+```
+
+The top-level results cover the fresh 8,000 hands. The `pooled` section recomputes win rates, paired differences and intervals over all 6,000 independent deals. Treat the pooled results as descriptive because the decision to extend followed review of the first 4,000 hands. Search diagnostics cover the new sample.
+
+For the optional matched comparisons with Combined Search, use the two archived score journals. No additional play is needed.
+
+```sh
+gcloud storage cp "$BASE/hulhe-p320-combined-fo2-20261230-132254/progress.json.gz" "$DEST/combined.json.gz"
+gcloud storage cp "$BASE/hulhe-p320-combined-fo2-plus8k-20261231-122533/progress.json.gz" "$DEST/combined-plus8k.json.gz"
+python3 tools/compare_range_v2_fo2.py \
+  --general "$DEST/general-deals.json" --specialist "$DEST/specialist-deals.json" \
+  --combined "$DEST/combined.json.gz" --combined-extension "$DEST/combined-plus8k.json.gz" \
+  --output "$DEST/with-combined.json"
+```
+
+If a job stops after uploading a recovery index, resume only that agent. For example, to recover the specialist, use the original extension timestamp in `STAMP` and the same `PREP`. Use the replacement job name for its download.
+
+```sh
+ARM=specialist
+OLD="hulhe-p320-range-$ARM-plus8k-$STAMP"
+RUN="hulhe-p320-range-$ARM-plus8k-$(date -u +%Y%m%d-%H%M%S)"
+python3 tools/launch_wide_p320_range_v2_fo2.py \
+  --stage "$ARM" --plus8k --run-name "$RUN" --prepare-run "$PREP" \
+  --resume-from "$OLD" --output "outputs/cloud-$RUN" --execute
+```
 
 ### 1. Prepare both agents once
 

@@ -30,12 +30,13 @@ PREFIX = {stage: "hulhe-p320-range-"+stage+"-" for stage in ("prepare", *match.A
 EVALUATION_MACHINE = "c4-highcpu-48"
 MEMORY_MIB = {eng.MACHINE: 180000, EVALUATION_MACHINE: 90000}
 
-# The archived preparation includes the VM driver in its implementation hashes.
-# Keep that exact manifest and driver pinned while checking all other files
+# The archived preparation also hashed the VM and match reporting drivers.
+# Pin both historical drivers while checking all other files
 # (including the trained policy, solvers and model code) against the current run.
 ARCHIVED_PREPARATION = "hulhe-p320-range-prepare-20261230-125859"
 ARCHIVED_MODELS_SHA256 = "76490d17b8eeb383e4b142598c2d808f2d961346e311e5639a1fd53a476e923b"
 ARCHIVED_DRIVER_SHA256 = "17cd99dd2872e5a7d416e0ba55539578da4bb0af274f5a3048b8049d01027d0a"
+ARCHIVED_MATCH_SHA256 = "6637341b55a45e98704988c5b327ba1f58da65fc6ad438cf2a1a1ce139269934"
 
 
 def implementation():
@@ -68,8 +69,15 @@ def verify_discounted(game, blueprint):
         solver.close()
 
 
-def plan_for(stage, run_name, prepare_run=None, resume_from=None):
-    uri = _run(run_name, PREFIX[stage])
+def plan_for(stage, run_name, prepare_run=None, resume_from=None, *, plus8k=False):
+    prefix = PREFIX[stage]
+    if plus8k:
+        if stage not in match.ARMS or prepare_run != ARCHIVED_PREPARATION:
+            raise ValueError("The extension requires the original frozen preparation and one scoring arm")
+        prefix += "plus8k-"
+    elif any(name and name.startswith(prefix+"plus8k-") for name in (run_name, resume_from)):
+        raise ValueError("Extension names require --plus8k")
+    uri = _run(run_name, prefix)
     if (stage in match.ARMS) != bool(prepare_run):
         raise ValueError("Separate scoring jobs require one shared --prepare-run")
     if resume_from == run_name:
@@ -80,27 +88,41 @@ def plan_for(stage, run_name, prepare_run=None, resume_from=None):
         source = _run(prepare_run, PREFIX["prepare"])
         refs["preparation-status.json"] = source+"/cloud_status.json"
         refs["models.json"] = source+"/models.json"
+    if plus8k:
+        for arm, run in match.PRIOR_RUNS.items():
+            refs[f"prior-{arm}.json"] = f"{DEFAULT_BUCKET}/{run}/{arm}-deals.json"
     if resume_from:
-        refs["recovery.json"] = _run(resume_from, PREFIX[stage])+"/recovery.json"
+        refs["recovery.json"] = _run(resume_from, prefix)+"/recovery.json"
     arms = list(match.ARMS) if stage == "both" else [stage] if stage in match.ARMS else []
     machine = EVALUATION_MACHINE if stage in match.ARMS else eng.MACHINE
     inputs = {name:dict(uri=ORIGINAL_URI+"/inputs/"+name, sha256=rec["sha256"])
               for name,rec in source_spec()["files"].items()}
+    ids = match.deal_ids(plus8k)
     return dict(stage=stage, run_name=run_name, uri=uri, prepare_run=prepare_run, resume_from=resume_from,
-                protocol=match.PROTOCOL, references=refs, policy_inputs=inputs, arms=arms,
+                protocol=match.EXTENSION_PROTOCOL if plus8k else match.PROTOCOL,
+                plus8k=plus8k, references=refs, policy_inputs=inputs, arms=arms,
                 threads=match.MATCH_THREADS, workers=match.WORKERS, machine=machine,
                 memory_mib=MEMORY_MIB[machine],
-                groups_per_arm=match.GROUPS, hands_per_arm=2*match.GROUPS, seed=match.REPLICATION_SEED,
-                scored_hands=len(arms)*2*match.GROUPS, assessment=match.ASSESSMENT,
+                first_group=ids.start, groups_per_arm=len(ids), hands_per_arm=2*len(ids), seed=match.REPLICATION_SEED,
+                scored_hands=len(arms)*2*len(ids), cumulative_hands_per_arm=2*ids.stop if arms else 0,
+                assessment=match.ASSESSMENT,
                 assessment_sha256=match.ASSESSMENT_SHA256, engineering_selection=12,
                 thread_override=True, bridge=bridge_fingerprint(), implementation=implementation())
 
 
 def binding(plan, manifest):
-    return dict(protocol=plan["protocol"], stage=plan["stage"], threads=plan["threads"],
-                seed=plan["seed"], groups=plan["groups_per_arm"], policy=match.POLICY_SHA256,
-                assessment=match.ASSESSMENT_SHA256, implementation=plan["implementation"],
-                bridge=plan["bridge"], preparation=manifest)
+    identity = dict(protocol=plan["protocol"], stage=plan["stage"], threads=plan["threads"],
+                    seed=plan["seed"], groups=plan["groups_per_arm"], policy=match.POLICY_SHA256,
+                    assessment=match.ASSESSMENT_SHA256, implementation=plan["implementation"],
+                    bridge=plan["bridge"], preparation=manifest)
+    return match.extension_binding(identity) if plan["plus8k"] else identity
+
+
+def score_binding(plan, manifest):
+    original = dict(protocol=match.PROTOCOL, preparation=manifest["run"], models=manifest["files"],
+                    bridge=plan["bridge"], policy=match.POLICY_SHA256, seed=match.REPLICATION_SEED,
+                    threads=match.MATCH_THREADS, groups=match.GROUPS, machine=plan["machine"])
+    return match.extension_binding(original) if plan["plus8k"] else original
 
 
 def validate_references(plan, inputs):
@@ -112,23 +134,37 @@ def validate_references(plan, inputs):
         # completion record commits the preparation for use in a paid match.
         status = json.loads((inputs/"preparation-status.json").read_text())
         if (status.get("status") != "COMPLETE" or status.get("stage") != "prepare"
-                or status.get("protocol") != plan["protocol"]
+                or status.get("protocol") != match.PROTOCOL
                 or status.get("run") != plan["prepare_run"]
                 or status.get("output_uri") != DEFAULT_BUCKET+"/"+plan["prepare_run"]
                 or status.get("source_preserved") is not True or status.get("scored_hands") != 0
                 or status.get("models_sha256") != sha256_file(inputs/"models.json")):
             raise ValueError("Expected a completed, verified shared preparation")
         manifest = json.loads((inputs/"models.json").read_text())
-        expected = dict(binding(plan, None), stage="prepare")
+        preparation = dict(plan, stage="prepare", plus8k=False, protocol=match.PROTOCOL,
+                           groups_per_arm=match.GROUPS)
+        expected = binding(preparation, None)
         if plan["prepare_run"] == ARCHIVED_PREPARATION:
             if status["models_sha256"] != ARCHIVED_MODELS_SHA256:
                 raise ValueError("Unexpected archived preparation manifest")
-            expected["implementation"] = {**plan["implementation"], "range_v2_cloud.py": ARCHIVED_DRIVER_SHA256}
+            expected["implementation"] = {**plan["implementation"], "range_v2_cloud.py": ARCHIVED_DRIVER_SHA256,
+                                           "range_v2_fo2.py": ARCHIVED_MATCH_SHA256}
         if (manifest["status"] != "FROZEN" or manifest["run"] != plan["prepare_run"]
                 or manifest["binding"] != expected
                 or set(manifest["files"]) != set(prep.MODELS)
                 or any(not re.fullmatch("[0-9a-f]{64}", v) for v in manifest["files"].values())):
             raise ValueError("Incompatible shared preparation")
+    if plan["plus8k"]:
+        common = score_binding(plan, manifest)
+        for arm in match.ARMS:
+            prior = json.loads((inputs/f"prior-{arm}.json").read_text())
+            match.prior_rows(prior, arm, common)
+        sample = design["match"]
+        sample.update(first_group=plan["first_group"], groups=plan["groups_per_arm"],
+                      hands_per_arm=plan["hands_per_arm"], prior_runs=match.PRIOR_RUNS,
+                      cumulative_hands_per_arm=plan["cumulative_hands_per_arm"],
+                      projected_hours_per_arm=sample["projected_hours_per_arm"]*match.EXTRA_GROUPS/match.GROUPS)
+        design["protocol"] = plan["protocol"]
     if plan["resume_from"]:
         index = json.loads((inputs/"recovery.json").read_text())
         if (index["uri"] != DEFAULT_BUCKET+"/"+plan["resume_from"]
@@ -176,12 +212,21 @@ def render(report):
                   f"over general was {cal['mean_gain_nats_per_hand']:+.6f} nats per hand.",
                   "Positive values indicate better prediction of FO2 actions. Playing strength remains untested."]
     else:
-        lines += ["", "Each agent played 4,000 hands across 2,000 duplicate deals.",
+        hands = next(iter(report["agents"].values()))["hands"]
+        lines += ["", f"Each evaluated agent played {hands:,} new hands across {hands//2:,} duplicate deals.",
                   "Intervals are exploratory and use the seat average for each deal.", "",
                   "| Outcome | bb/100 | 95% interval |", "|---|---:|---:|"]
         for name, result in report["results"].items():
             lo, hi = result["interval"]
             lines.append(f"| {name} | {result['bb_per_100']:+.3f} | [{lo:+.3f}, {hi:+.3f}] |")
+        for name, agent in report["agents"].items():
+            if "pooled" in agent:
+                pooled = agent["pooled"]
+                score = pooled["result"]
+                lo, hi = score["interval"]
+                lines += ["", f"Including the original sample, {name} scored {score['bb_per_100']:+.3f} "
+                          f"bb/100 over {pooled['hands']:,} hands (descriptive 95% interval "
+                          f"[{lo:+.3f}, {hi:+.3f}])."]
         if not all(v["complete_search"] for v in report["agents"].values()):
             lines += ["", "At least one agent had no accepted search on a required street."]
     if not report["adjustment_applied"]:
@@ -196,7 +241,7 @@ def run_cloud(workspace, stage, run_name, **options):
     root.mkdir(parents=True, exist_ok=False)
     uri = plan["uri"]
     start = time.monotonic()
-    state = dict(run=run_name, stage=stage, output_uri=uri, protocol=match.PROTOCOL,
+    state = dict(run=run_name, stage=stage, output_uri=uri, protocol=plan["protocol"],
                  machine=plan["machine"], memory_mib=plan["memory_mib"])
 
     def publish(name, value=None):
@@ -238,13 +283,12 @@ def run_cloud(workspace, stage, run_name, **options):
             publish("models.json", manifest)
         else:
             stage_models(plan, manifest, journal.work, build)
-        common = dict(protocol=match.PROTOCOL, preparation=manifest["run"], models=manifest["files"],
-                      bridge=plan["bridge"], policy=match.POLICY_SHA256, seed=match.REPLICATION_SEED,
-                      threads=match.MATCH_THREADS, groups=match.GROUPS, machine=plan["machine"])
+        common = score_binding(plan, manifest)
         compact = {}
         for arm in plan["arms"]:
-            records = journal.batch(arm, match.GROUPS)
-            compact[arm] = match.compact(arm, records, common)
+            records = journal.batch(arm, plan["groups_per_arm"], start=plan["first_group"])
+            prior = json.loads((inputs/f"prior-{arm}.json").read_text()) if plan["plus8k"] else None
+            compact[arm] = match.compact(arm, records, common, prior=prior)
             publish(arm+"-deals.json", compact[arm])
         agents = {k:v["report"] for k,v in compact.items()}
         results = {k:v["result"] for k,v in agents.items()}
@@ -262,6 +306,7 @@ def run_cloud(workspace, stage, run_name, **options):
         report = dict(status="COMPLETE", run=run_name, stage=stage, binding=common,
                       machine=plan["machine"], memory_mib=plan["memory_mib"], cgroup_peak_bytes=cgroup_peak_bytes(),
                       scored_hands=plan["scored_hands"], agents=agents, results=results,
+                      cumulative_hands_per_arm=plan["cumulative_hands_per_arm"],
                       adjustment_applied=manifest["calibration"]["adjustment_applied"],
                       preparation_metrics={key:manifest[key] for key in (
                           "v1_weight","v1_validation","v1_holdout","general_holdout",
@@ -285,6 +330,7 @@ def main():
     p.add_argument("--stage", choices=PREFIX, required=True)
     p.add_argument("--run-name", required=True)
     p.add_argument("--prepare-run")
+    p.add_argument("--plus8k", action="store_true")
     p.add_argument("--resume-from")
     run_cloud(**vars(p.parse_args()))
 

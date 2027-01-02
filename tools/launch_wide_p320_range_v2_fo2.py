@@ -38,13 +38,16 @@ def _bundle(source_hash, **options):
     uri = plan['uri']
     command = ['python', '-m', 'hulhe_escher.range_v2_cloud',
                '--workspace', '/workspace/range-v2', '--stage', plan['stage'], '--run-name', name]
+    if plan['plus8k']:
+        command.append('--plus8k')
     for key in ('prepare_run','resume_from'):
         if plan[key]:
             command.extend(['--'+key.replace('_','-'), plan[key]])
     script = bootstrap(command, uri, source_hash, cpp=True)
     job = job_spec(script, DEFAULT_ACCOUNT, boot_disk_gb=100,
                    max_run_seconds=None,
-                   labels=dict(experiment=PREFIX[plan['stage']].rstrip('-'), checkpoint='wide-p320'))
+                   labels=dict(experiment=PREFIX[plan['stage']].rstrip('-')+('-plus8k' if plan['plus8k'] else ''),
+                               checkpoint='wide-p320'))
     job['allocationPolicy']['location'] = dict(allowedLocations=['regions/'+DEFAULT_REGION])
     job['allocationPolicy']['instances'][0]['policy']['machineType'] = plan['machine']
     job['taskGroups'][0]['taskSpec']['computeResource'] = dict(
@@ -86,7 +89,7 @@ def validate_prepared(output):
         raise ValueError('Prepared launch hash mismatch')
     plan = json.loads((output/'launch.json').read_text())
     source = output/'source.tar.gz'
-    options = {k:plan[k] for k in ('stage','run_name','prepare_run','resume_from')}
+    options = {k:plan[k] for k in ('stage','run_name','prepare_run','resume_from','plus8k')}
     locked, job, script = _bundle(sha256_file(source), **options)
     if (locked != plan or _json(job) != (output/'job.json').read_text()
             or script != (output/'batch.sh').read_text()):
@@ -99,21 +102,25 @@ def validate_prepared(output):
     return plan
 
 
-def evaluation_options(prepare_run, evaluation_stamp=None):
+def evaluation_options(prepare_run, evaluation_stamp=None, *, plus8k=False):
     # Keep names stable unless a replacement pair needs a fresh timestamp.
     if not prepare_run or not prepare_run.startswith(PREFIX['prepare']):
         raise ValueError('Evaluation requires a shared --prepare-run')
+    if plus8k and not evaluation_stamp:
+        raise ValueError('Specify a fresh --evaluation-stamp for the extension')
     suffix = prepare_run[len(PREFIX['prepare']):]
     if evaluation_stamp is not None:
         stamp = datetime.strptime(evaluation_stamp, '%Y%m%d-%H%M%S')
         if stamp.strftime('%Y%m%d-%H%M%S') != evaluation_stamp or evaluation_stamp == suffix:
             raise ValueError('Use a fresh UTC evaluation timestamp in YYYYMMDD-HHMMSS format')
         suffix = evaluation_stamp
-    return [dict(stage=arm, run_name=PREFIX[arm]+suffix, prepare_run=prepare_run) for arm in ARMS]
+    if plus8k:
+        suffix = 'plus8k-'+suffix
+    return [dict(stage=arm, run_name=PREFIX[arm]+suffix, prepare_run=prepare_run, plus8k=plus8k) for arm in ARMS]
 
 
-def build_evaluation(output, prepare_run, evaluation_stamp=None):
-    options = evaluation_options(prepare_run, evaluation_stamp)
+def build_evaluation(output, prepare_run, evaluation_stamp=None, *, plus8k=False):
+    options = evaluation_options(prepare_run, evaluation_stamp, plus8k=plus8k)
     for opts in options:
         _bundle('0'*64, **opts)
     output = Path(output)
@@ -125,7 +132,7 @@ def build_evaluation(output, prepare_run, evaluation_stamp=None):
         plans.append(build_bundle(path, shared_source=source, **opts))
         source = path/'source.tar.gz'
     (output/'pair.json').write_text(_json(dict(prepare_run=prepare_run, evaluation_stamp=evaluation_stamp,
-                                              jobs=[p['job_name'] for p in plans])))
+                                              plus8k=plus8k, jobs=[p['job_name'] for p in plans])))
     return plans
 
 
@@ -134,7 +141,7 @@ def prepared_jobs(output):
         return [(output, validate_prepared(output))]
     pair = json.loads((output/'pair.json').read_text())
     jobs = [(output/arm, validate_prepared(output/arm)) for arm in ARMS]
-    options = evaluation_options(pair['prepare_run'], pair.get('evaluation_stamp'))
+    options = evaluation_options(pair['prepare_run'], pair.get('evaluation_stamp'), plus8k=pair['plus8k'])
     for (_, plan), opts in zip(jobs, options, strict=True):
         if (any(plan[k] != v for k, v in opts.items()) or plan['resume_from']
                 or plan['source_sha256'] != jobs[0][1]['source_sha256']
@@ -194,6 +201,8 @@ def main(argv=None):
     parser.add_argument('--stage', choices=['prepare', 'evaluate', *ARMS, 'both'],
                         help='Default is prepare. Use evaluate with --prepare-run to submit both scoring jobs.')
     parser.add_argument('--evaluation-stamp', help='Fresh UTC YYYYMMDD-HHMMSS suffix for a replacement pair.')
+    parser.add_argument('--plus8k', action='store_true',
+                        help='Extend the original general and specialist samples with deal IDs 2000 through 5999.')
     for key in ('run-name','prepare-run','resume-from'):
         parser.add_argument('--'+key)
     action = parser.add_mutually_exclusive_group()
@@ -202,7 +211,7 @@ def main(argv=None):
     args = vars(parser.parse_args(argv))
     output, execute, prepared = args.pop('output'), args.pop('execute'), args.pop('submit_prepared')
     if prepared:
-        if any(x is not None for x in args.values()):
+        if args.pop('plus8k') or any(x is not None for x in args.values()):
             parser.error('Prepared jobs accept --output only')
         submit(output)
         return
@@ -213,14 +222,15 @@ def main(argv=None):
     if args['stage'] == 'evaluate':
         if not args['prepare_run'] or args['run_name'] or args['resume_from']:
             parser.error('Use --stage evaluate --prepare-run NAME. Recover individual arms separately.')
-        plans = build_evaluation(output, args['prepare_run'], stamp)
+        plans = build_evaluation(output, args['prepare_run'], stamp, plus8k=args['plus8k'])
     else:
         if not args['run_name']:
             parser.error('Specify --run-name')
         plans = [build_bundle(output, **args)]
     for plan in plans:
         print(_json({k:plan[k] for k in ('stage','job_name','prepare_run','project','region','uri',
-                                         'machine','memory_mib','threads','workers','scored_hands')}))
+                                         'machine','memory_mib','threads','workers','first_group',
+                                         'scored_hands','cumulative_hands_per_arm')}))
     if execute:
         submit(output)
 
